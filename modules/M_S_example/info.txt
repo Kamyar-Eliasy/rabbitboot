@@ -1,0 +1,3 @@
+Example Software Install
+Placeholder for a software installation module.
+This example never modifies the operating system.

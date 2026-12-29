@@ -1,0 +1,3 @@
+Example System Configuration
+Placeholder for a system configuration module.
+This example never modifies the operating system.

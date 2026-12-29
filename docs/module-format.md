@@ -1,0 +1,115 @@
+# RabbitBoot Module Format
+
+A module is a directory inside `modules/` that contains exactly the two required files:
+
+```text
+modules/
+└── M_S_my_module/        # or C_S_my_module
+    ├── module.sh         # executable entry point
+    └── info.txt          # metadata shown in the menu and help
+```
+
+## Naming Convention
+
+| Prefix | Category | Example |
+|--------|----------|---------|
+| `M_S_` | Software installation | `M_S_docker`, `M_S_nginx` |
+| `C_S_` | System configuration | `C_S_ssh`, `C_S_firewall` |
+
+The module name after the prefix must match `[A-Za-z0-9][A-Za-z0-9_-]*`.
+
+Validation rules applied during discovery:
+
+- Only directories under `modules/` are considered; regular files and unrelated
+  directories (for example `docs/` or `.hidden/`) are ignored.
+- Directory names that look like modules but have an incorrect prefix (for example
+  `M_X_foo`, `C_X_foo`, `X_S_foo`) are reported as **invalid modules**.
+- Symbolic links are never followed. A symlinked module directory is invalid.
+- `module.sh` must exist, be a regular file (not a symlink) and be executable.
+- `info.txt` must exist, be a regular file (not a symlink), be readable, and contain at
+  least one non-empty line.
+
+Invalid modules are counted, logged as warnings, and shown to the user; they never crash
+RabbitBoot. Discovery and help operations read metadata only and **never execute**
+`module.sh`.
+
+## `info.txt` Format
+
+```text
+Display Name
+Description line 1
+Description line 2
+Additional description
+```
+
+- The first non-empty line (leading/trailing whitespace trimmed) is the display name
+  shown in the menu.
+- All remaining lines form the description shown by `<id>_help`.
+- Empty or whitespace-only files make the module invalid.
+- The file is treated strictly as plain text metadata and is never sourced or executed.
+
+Example:
+
+```text
+Docker Engine
+Installs Docker Engine and the Compose plugin.
+Configures the official Docker repository for this distribution.
+```
+
+## `module.sh` Requirements
+
+- Must start with a shebang (for example `#!/usr/bin/env bash`).
+- Must be executable (`chmod +x module.sh`).
+- Is executed as `./module.sh` with its working directory set to the module directory.
+- Should exit `0` on success and non-zero on failure. The exact exit code is displayed
+  and logged.
+- stdout and stderr are captured separately to protected files (`module_<id>.out` and
+  `module_<id>.err`, mode `600` inside a `700` directory) and are **not** shown in the
+  interactive menu. Do not print secrets to stdout/stderr; treat the capture files as
+  potentially sensitive.
+- A failing module (non-zero exit) does not stop other selected modules from running and
+  does not terminate RabbitBoot.
+- Modules are trusted executable code and are **not sandboxed**. Only install modules you
+  trust.
+- Modules should be idempotent and avoid destructive actions without confirmation.
+
+Example non-destructive module (placeholder):
+
+```bash
+#!/usr/bin/env bash
+set -u
+printf 'My module ran successfully.\n'
+exit 0
+```
+
+## Testing a New Module
+
+1. Create the directory and files:
+
+   ```bash
+   mkdir -p modules/M_S_my_module
+   cat > modules/M_S_my_module/info.txt <<'EOF'
+My Module
+Short description of what the module does.
+EOF
+   cat > modules/M_S_my_module/module.sh <<'EOF'
+#!/usr/bin/env bash
+echo "My Module output"
+exit 0
+EOF
+   chmod +x modules/M_S_my_module/module.sh
+   ```
+
+2. Run RabbitBoot (`./main.sh`), confirm the module appears under `[ INSTALL ]` with the
+   next sequential ID and that discovery reports it as valid.
+3. Run `<id>_help` and confirm the description appears without executing the module.
+4. Run `<id>` and confirm the result line shows success, the exit code and the capture
+   file path. Inspect the capture file if you need to debug module output.
+
+## Notes and Limitations
+
+- Modules are not sandboxed and run with the privileges of the user running RabbitBoot.
+- Signals received while a module is running are handled after the module returns.
+- Captured output files remain under `tmp/module-run.*/` after exit as debugging
+  references. RabbitBoot keeps the newest `RABBITBOOT_KEEP_RUNS` (default 10) capture
+  directories and prunes older ones when a new module run directory is created.
