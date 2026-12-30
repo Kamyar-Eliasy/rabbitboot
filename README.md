@@ -50,6 +50,22 @@ infrastructure required to discover, describe and execute modules safely.
 - Loading indicators on stderr (disabled automatically when stderr is not a terminal).
 - Cleanup on `SIGINT` (exit 130) and `SIGTERM` (exit 143).
 
+## Screenshots
+
+Actual captures from an interactive RabbitBoot session using the example modules.
+
+**Software Installation** — module selected, with the first Enter asking for confirmation:
+
+![Software Installation stage with confirmation prompt](docs/screenshots/01-software-installation.png)
+
+**System Configuration** — configuration stage confirmation prompt:
+
+![System Configuration stage with confirmation prompt](docs/screenshots/02-system-configuration.png)
+
+**Final Confirmation** — selected modules and available actions:
+
+![Final Confirmation review screen](docs/screenshots/03-final-confirmation.png)
+
 ## Requirements
 
 - **Root privileges (`sudo`)**: RabbitBoot refuses to start as a non-root user.
@@ -144,7 +160,8 @@ rabbitboot/
 │   └── run_tests.sh
 ├── docs/
 │   ├── architecture.md
-│   └── module-format.md
+│   ├── module-format.md
+│   └── screenshots/
 ├── .gitignore
 ├── LICENSE
 └── README.md
@@ -261,7 +278,6 @@ cleanup, and `SIGINT`/`SIGTERM` handling.
 - Load connectivity targets and other options from a config file under `config/`.
 - Add age-based or size-based capture retention in addition to the count-based limit.
 - Add log rotation and configurable log retention.
-- Add a CI workflow running ShellCheck and Bats.
 - Extend automated tests for root-only logging behavior in the real root environment.
 
 ## Contributing
