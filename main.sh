@@ -62,43 +62,49 @@ rabbitboot_log_security_notice() {
     fi
 }
 
-rabbitboot_prompt_loop() {
-    local input=""
+# Wait for an explicit user confirmation during the startup sequence.
+# Returns 0 on Enter/yes, 1 on Q/no or EOF.
+rabbitboot_confirm() {
+    local prompt=$1 input
     while :; do
-        menu_render
-        input=""
-        if ! IFS= read -r -p "Select an option: " input; then
+        printf '%s [Enter to continue, Q to quit]: ' "$prompt"
+        if ! IFS= read -r input; then
             printf '\n'
-            log_info "Input stream closed (EOF); exiting."
-            break
+            log_info "Input stream closed during confirmation; exiting."
+            return 1
         fi
+        input=${input//[[:space:]]/}
+        case ${input,,} in
+            ''|y|yes) return 0 ;;
+            q|quit|n|no) return 1 ;;
+            *) ui_warn "Please press ENTER to continue or Q to quit." ;;
+        esac
+    done
+}
 
-        if ! parse_selection "$input"; then
-            ui_error "$SELECTION_ERROR"
-            log_warning "Invalid selection rejected: ${SELECTION_ERROR}"
-            printf '\n'
+rabbitboot_prompt_loop() {
+    local rc
+    while :; do
+        rc=0
+        menu_run || rc=$?
+        if (( rc == 0 )); then
+            log_info "User selected modules: ${MENU_RESULT_IDS[*]}"
+            execute_module_list "${MENU_RESULT_IDS[@]}" || true
+            if (( MODULE_FAILURES == 0 )); then
+                menu_set_notice "All selected modules completed successfully." "success"
+            else
+                menu_set_notice "Completed with ${MODULE_FAILURES} failed module(s)." "warn"
+            fi
+            log_info "Returned to main menu after module execution."
             continue
         fi
-
-        case $SELECTION_MODE in
-            exit)
-                log_info "User selected exit."
-                break
-                ;;
-            help)
-                log_info "Help requested for module ID ${SELECTION_HELP_ID}."
-                show_help "$SELECTION_HELP_ID" || true
-                ;;
-            run)
-                log_info "User selected modules: ${SELECTION_IDS[*]}"
-                execute_module_list "${SELECTION_IDS[@]}" || true
-                log_info "Returned to main menu after module execution."
-                ;;
-            *)
-                ui_error "Unexpected selection state."
-                log_error "Unexpected selection mode: ${SELECTION_MODE}"
-                ;;
-        esac
+        if (( rc == 3 )); then
+            ui_error "RabbitBoot requires an interactive terminal."
+            log_warning "Interactive terminal unavailable."
+        else
+            log_info "User selected exit."
+        fi
+        break
     done
 }
 
@@ -109,6 +115,14 @@ rabbitboot_main() {
 
     logger_init "$RABBITBOOT_ROOT" || true
     log_info "RabbitBoot starting (user=$(id -un 2>/dev/null || printf '%s' unknown), pid=$$, root=${RABBITBOOT_ROOT})."
+
+    # The interactive startup confirmations and menu require a terminal.
+    if [[ ! -t 0 || ! -t 1 ]]; then
+        printf 'RabbitBoot: an interactive terminal is required.\n' >&2
+        log_warning "Non-interactive terminal detected; exiting."
+        cleanup_run
+        return 1
+    fi
 
     # 3. Startup banner
     ui_banner
@@ -130,6 +144,15 @@ rabbitboot_main() {
     system_info_log
     printf '\n'
 
+    # Confirm system information before continuing to module discovery.
+    if ! rabbitboot_confirm "System information ready. Continue to module discovery?"; then
+        log_info "User exited at system information confirmation."
+        cleanup_run
+        return 0
+    fi
+    log_info "System information confirmed by user."
+    printf '\n'
+
     # 5-6. Discover and validate modules, then display results.
     ui_cyan "Discovering modules..."
     start_spinner "Discovering modules"
@@ -144,6 +167,15 @@ rabbitboot_main() {
         cleanup_run
         return 0
     fi
+    printf '\n'
+
+    # Confirm connectivity result before opening the main menu.
+    if ! rabbitboot_confirm "Internet connectivity confirmed. Open the main menu?"; then
+        log_info "User exited at connectivity confirmation."
+        cleanup_run
+        return 0
+    fi
+    log_info "Connectivity confirmed by user; opening main menu."
     printf '\n'
 
     # 8. Usage instructions.

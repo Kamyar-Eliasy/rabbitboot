@@ -6,7 +6,7 @@ A module is a directory inside `modules/` that contains exactly the two required
 modules/
 └── M_S_my_module/        # or C_S_my_module
     ├── module.sh         # executable entry point
-    └── info.txt          # metadata shown in the menu and help
+    └── info.txt          # metadata shown in the menu
 ```
 
 ## Naming Convention
@@ -43,8 +43,8 @@ Additional description
 ```
 
 - The first non-empty line (leading/trailing whitespace trimmed) is the display name
-  shown in the menu.
-- All remaining lines form the description shown by `<id>_help`.
+  shown in the menu (internal prefixes are never shown).
+- All remaining lines form the optional module description.
 - Empty or whitespace-only files make the module invalid.
 - The file is treated strictly as plain text metadata and is never sourced or executed.
 
@@ -100,11 +100,14 @@ EOF
    chmod +x modules/M_S_my_module/module.sh
    ```
 
-2. Run RabbitBoot (`./main.sh`), confirm the module appears under `[ INSTALL ]` with the
-   next sequential ID and that discovery reports it as valid.
-3. Run `<id>_help` and confirm the description appears without executing the module.
-4. Run `<id>` and confirm the result line shows success, the exit code and the capture
-   file path. Inspect the capture file if you need to debug module output.
+2. Run RabbitBoot (`sudo ./main.sh`), confirm the module appears in the appropriate
+   Software Installation or System Configuration stage and that discovery reports it as
+   valid.
+3. Continue to Final Confirmation and confirm the module is listed; the module is not
+   executed before activating `Install and Confirm`.
+4. Activate `Install and Confirm` and confirm the result line shows success or failure,
+   the exit code and the capture file paths. Inspect the capture files if you need to
+   debug module output.
 
 ## Notes and Limitations
 

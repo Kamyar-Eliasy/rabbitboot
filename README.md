@@ -11,12 +11,23 @@ infrastructure required to discover, describe and execute modules safely.
 
 ## Features
 
-- Interactive terminal menu generated dynamically from discovered modules.
+- Minimal multi-step interactive terminal menu generated dynamically from discovered
+  modules (Archinstall-inspired): Software Installation → System Configuration → Final
+  Confirmation → Execution.
 - Two module categories:
   - `M_S_*` — software installation modules
   - `C_S_*` — system configuration modules
-- Startup sequence: banner, system information, module discovery, connectivity check,
-  usage instructions and main menu (never repeated after module execution).
+- Display names come from module `info.txt`; internal `M_S_`/`C_S_` identifiers are never
+  shown in the menu.
+- Keyboard navigation with arrow keys, Space to toggle, Enter to continue/activate,
+  B to go back and Q to quit; selections persist between stages. Pressing Enter once
+  in a selection stage asks for confirmation and a second Enter moves to the next stage.
+- Final review lists only selected modules, separates install/config selections, and
+  executes only after explicit **Install and Confirm** activation.
+- Startup sequence: banner, system information, user confirmation, module discovery,
+  connectivity check (5-second timeout), user confirmation, usage instructions and main
+  menu (never repeated after module execution).
+- After module execution, the reopened menu shows a success/failure notice at the top.
 - System information: distribution, version, kernel, CPU model, CPU cores, total/available
   RAM, total/available disk, architecture and detected package manager
   (APT, DNF, YUM, Zypper). If the distribution family is known but its native package
@@ -24,13 +35,13 @@ infrastructure required to discover, describe and execute modules safely.
   utilities yield `Unknown` instead of crashing.
 - Module discovery validates naming, required files (`module.sh`, `info.txt`),
   executability and non-empty metadata. Modules are never executed during discovery or help.
-- Input formats: single (`1`), multiple sequential (`1.2.3`), help (`1_help`) and exit (`0`).
-- Strict input validation without `eval`: rejects empty input, invalid characters, spaces,
-  unknown IDs, duplicates, bad separators, wrong help syntax, mixed exit/module selections
-  and excessively long input (max 128 characters). Module IDs are length/lexicographically
-  checked before any Bash arithmetic conversion, so very long numeric IDs cannot overflow.
-- Sequential module execution: a failing module never stops the remaining selected modules
-  and never crashes the application.
+- Input handling without `eval`; the legacy numeric selection parser remains available
+  and is strictly validated (rejects empty input, invalid characters, spaces, unknown IDs,
+  duplicates, bad separators and excessively long input; IDs are length/lexicographically
+  checked before any Bash arithmetic conversion so very long numeric IDs cannot overflow).
+- Sequential module execution: selected installation modules run before configuration
+  modules; a failing module never stops the remaining selected modules and never crashes
+  the application.
 - Module stdout and stderr are captured separately into protected files (directory `0700`,
   files `0600`) and never displayed raw in the interactive menu.
 - When a new module run starts, old capture directories are pruned automatically: the
@@ -38,16 +49,6 @@ infrastructure required to discover, describe and execute modules safely.
 - Per-session logging with levels `INFO`, `SUCCESS`, `WARNING`, `ERROR`, `DEBUG`.
 - Loading indicators on stderr (disabled automatically when stderr is not a terminal).
 - Cleanup on `SIGINT` (exit 130) and `SIGTERM` (exit 143).
-
-## Screenshot
-
-A terminal capture of the interactive menu will be added here at `docs/screenshot.png`:
-
-> **Placeholder:** add `docs/screenshot.png` (main menu) and reference it as:
->
-> ```markdown
-> ![RabbitBoot main menu](docs/screenshot.png)
-> ```
 
 ## Requirements
 
@@ -78,14 +79,32 @@ sudo ./main.sh
 sudo /path/to/rabbitboot/main.sh
 ```
 
-Menu input:
+RabbitBoot requires an interactive terminal (stdin/stdout TTY); if it is not interactive
+it exits gracefully with a clear message. The menu has three stages:
 
-| Input   | Meaning                                              |
-|---------|------------------------------------------------------|
-| `1`     | Run module 1                                         |
-| `1.2.3` | Run modules 1, 2, 3 sequentially in the given order  |
-| `1_help`| Show module 1 description (never executes it)        |
-| `0`     | Exit RabbitBoot                                      |
+1. **Software Installation** — only `M_S_*` modules (installation modules).
+2. **System Configuration** — only `C_S_*` modules (configuration modules).
+3. **Final Confirmation** — review of selected modules and explicit actions:
+   `Install and Confirm`, `Back to Configuration`, `Back to Installation`, `Cancel`.
+
+| Key       | Action                                      |
+|-----------|---------------------------------------------|
+| Up / Down | Move cursor                                 |
+| Space     | Toggle selection of highlighted module      |
+| Enter     | Continue / activate highlighted action      |
+| B / b     | Go back to the previous selection stage     |
+| Q / q     | Quit                                        |
+
+Selection stages can be skipped even when no modules are selected. Pressing Enter once
+asks for confirmation and a second Enter moves to the next selection stage (the final
+confirmation screen uses its own actions directly). Selections from both stages are
+preserved when moving back and forth. Nothing runs until
+`Install and Confirm` is activated; with zero selected modules the final review shows a
+message and cannot execute. `Cancel` clears all selections and returns to the initial
+Software Installation stage without executing modules.
+During startup, RabbitBoot asks for confirmation after displaying system information and
+again after the connectivity check before opening the menu. Press Enter to continue or Q
+to quit.
 
 If the internet connectivity check fails, RabbitBoot shows:
 
@@ -118,9 +137,6 @@ rabbitboot/
 │   └── C_S_example/
 │       ├── module.sh
 │       └── info.txt
-├── logs/          # runtime logs (gitignored)
-├── tmp/           # protected module output captures (gitignored)
-├── config/        # runtime configuration placeholder (gitignored)
 ├── tests/
 │   ├── test_helper.bash
 │   ├── unit/
@@ -207,16 +223,20 @@ BATS=/tmp/bats-core/bin/bats ./tests/run_tests.sh
 Test coverage includes: root/sudo enforcement (non-root startup is refused), system info
 detection and missing utilities, package manager detection (including no cross-family
 fallback), module discovery (valid/invalid/prefix/
-missing files/non-executable/empty metadata/symlinks), dynamic menu generation,
-single/multiple/duplicate/invalid/help selection handling (including very long numeric
-IDs), multi-target connectivity, HTTP fallback, failure and retry, module execution
-success/failure and sequential execution, separate stdout/stderr capture, capture
-retention/pruning, returning to the menu after failure, logging, log permissions and
-the unit-level non-root logger warning, temporary file cleanup, and `SIGINT`/`SIGTERM`
-handling.
+missing files/non-executable/empty metadata/symlinks), multi-step menu rendering and
+stage separation (internal prefixes hidden), keyboard selection persistence, review
+content/counts, cancel and confirmation flow, interactive vs non-interactive terminal
+handling (including EOF/signals), install-before-config sequential execution,
+selection-parser validation (including very long numeric IDs), multi-target connectivity,
+HTTP fallback, failure and retry, module execution success/failure, separate
+stdout/stderr capture, capture retention/pruning, returning to the menu after failure,
+logging, log permissions and the unit-level non-root logger warning, temporary file
+cleanup, and `SIGINT`/`SIGTERM` handling.
 
 ## Current Limitations
 
+- The interactive menu requires a real terminal (TTY) on stdin and stdout; it cannot be
+  driven by piped input.
 - Only the menu and minimal Core are implemented; no real installation or configuration
   modules exist yet (examples are non-destructive placeholders).
 - `SIGINT`/`SIGTERM` are handled between operations; a signal received while a module is
@@ -241,7 +261,7 @@ handling.
 - Load connectivity targets and other options from a config file under `config/`.
 - Add age-based or size-based capture retention in addition to the count-based limit.
 - Add log rotation and configurable log retention.
-- Add a terminal screenshot and a CI workflow running ShellCheck and Bats.
+- Add a CI workflow running ShellCheck and Bats.
 - Extend automated tests for root-only logging behavior in the real root environment.
 
 ## Contributing

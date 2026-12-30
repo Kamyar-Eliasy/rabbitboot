@@ -12,6 +12,11 @@ cleanup_run() {
     fi
     CLEANUP_DONE=1
 
+    # Restore the terminal if an interactive menu was active when interrupted.
+    if declare -F menu_restore_terminal >/dev/null 2>&1; then
+        menu_restore_terminal || true
+    fi
+
     stop_spinner 2>/dev/null || true
 
     # Remove ephemeral helper files only. Protected module output files under

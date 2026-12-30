@@ -12,15 +12,23 @@ Core libraries under `core/`, and self-contained modules under `modules/`.
 1. Resolve the project root independently of the current working directory.
 2. Load all Core libraries.
 3. Initialize the logger (new append-only log file per startup).
-4. Display the RabbitBoot banner and logging security notice if applicable.
-5. Collect and display system information (once per session).
-6. Discover and validate modules, then display valid/invalid counts per category.
-7. Check internet connectivity; block on retry/exit prompt until confirmed.
-8. Display usage instructions.
-9. Render the main menu and enter the input loop.
+4. Verify that stdin and stdout are interactive terminals; otherwise exit with a clear
+   message.
+5. Display the RabbitBoot banner and logging security notice if applicable.
+6. Collect and display system information (once per session), then require user
+   confirmation (Enter to continue, Q to quit).
+7. Discover and validate modules, then display valid/invalid counts per category.
+8. Check internet connectivity (5-second timeout per probe); block on retry/exit prompt
+   until confirmed, then require user confirmation before continuing.
+9. Display usage instructions.
+10. Enter the multi-step menu workflow: Software Installation → System Configuration →
+    Final Confirmation → Execution. After execution the menu reopens with a top success
+    or failure notice.
 
-Returning from module execution re-renders only the main menu; the startup sequence is
-never repeated.
+Returning from module execution re-enters the menu workflow; the startup sequence is
+never repeated. The menu uses a raw (non-canonical, no-echo) terminal mode and the
+alternate screen; terminal settings and cursor visibility are restored on every exit
+path, including `SIGINT`/`SIGTERM`.
 
 ## Core Responsibilities
 
@@ -32,10 +40,10 @@ never repeated.
 | `core/system_info.sh` | Collects OS name/version (`/etc/os-release`), kernel/architecture (`uname`), CPU model and cores (`/proc/cpuinfo`), memory (`/proc/meminfo`), disk (`df`), and package manager. Package manager detection uses the distribution family first; if the family is known but its native manager is missing, the result is `Unknown` (no cross-family substitution). Command existence is only used as a fallback when the family is unknown. Collects once per session and caches results in `SYS_*` variables. Missing utilities yield `Unknown`. |
 | `core/module_discovery.sh` | Scans `modules/`, validates naming conventions and required files, reads `info.txt` metadata, rejects invalid modules, never executes `module.sh`, never follows symlinks. Stores valid modules in category arrays with counts. |
 | `core/validator.sh` | Parses and validates user selections (`1`, `1.2.3`, `1_help`, `0`) using regex and arrays only. Module IDs are checked by digit length/lexicographic comparison against the module count before any Bash arithmetic conversion, preventing integer overflow on very long numeric input. Produces `SELECTION_MODE`, `SELECTION_IDS`, `SELECTION_HELP_ID` or `SELECTION_ERROR`. |
-| `core/menu.sh` | Builds the stable sequential ID map (INSTALL modules first, CONFIGURE modules second), renders the dynamic main menu, and displays module help from `info.txt` without execution. |
+| `core/menu.sh` | Builds the stable sequential ID map (INSTALL modules first, CONFIGURE modules second) and implements the multi-step terminal menu: Software Installation (`M_S_*`), System Configuration (`C_S_*`), Final Confirmation, keyboard/escape-sequence decoding, double-Enter stage confirmation, selection persistence, terminal enter/restore, and non-interactive refusal. Displays only `info.txt` display names (internal prefixes are never shown) and never executes modules. |
 | `core/module_executor.sh` | Executes selected modules sequentially, captures stdout and stderr separately into protected files (`.out` / `.err`, mode `600` inside a `700` directory), reports only module name/status/exit code/capture paths, continues after failures, aggregates results. Applies a count-based retention policy (`RABBITBOOT_KEEP_RUNS`, default 10) that prunes the oldest `tmp/module-run.*` directories. |
-| `core/connectivity.sh` | Connectivity check pings multiple targets (`google.com`, `cloudflare.com`, `1.1.1.1`, `8.8.8.8` by default) with a timeout; any reply succeeds. If `ping` is missing or all pings fail (ICMP blocked), falls back to HTTP(S) checks via `curl` or `wget` against configured probe URLs. Implements the retry/exit prompt and logs attempts. |
-| `core/cleanup.sh` | Idempotent shutdown: stops spinners, removes ephemeral temp files, logs shutdown, handles `SIGINT`/`SIGTERM`. Retained module capture directories are managed by the executor's count-based retention policy. |
+| `core/connectivity.sh` | Connectivity check pings multiple targets (`google.com`, `cloudflare.com`, `1.1.1.1`, `8.8.8.8` by default) with a 5-second timeout; any reply succeeds. If `ping` is missing or all pings fail (ICMP blocked), falls back to HTTP(S) checks via `curl` or `wget` against configured probe URLs. Implements the retry/exit prompt and logs attempts. |
+| `core/cleanup.sh` | Idempotent shutdown: restores the terminal if the menu was active, stops spinners, removes ephemeral temp files, logs shutdown, handles `SIGINT`/`SIGTERM`. Retained module capture directories are managed by the executor's count-based retention policy. |
 
 ### Data Flow
 
@@ -46,12 +54,13 @@ main.sh
   ├─ module_discover()        -> INSTALL_* / CONFIG_* arrays + counts
   ├─ connectivity_ensure()    -> blocks until reachable or exit
   └─ loop:
-       menu_render()          -> builds MENU_* ID map and prints menu
-       read input
-       parse_selection()      -> SELECTION_* globals
-       ├─ help  -> show_help()          (metadata only)
-       ├─ run   -> execute_module_list() -> execute_module_by_id()
-       └─ exit  -> cleanup_run()
+       menu_run()             -> builds MENU_* ID map, runs multi-step TUI
+         ├─ Software Installation (M_S_* modules)
+         ├─ System Configuration (C_S_* modules)
+         ├─ Final Confirmation (selected modules only)
+         ├─ confirm -> MENU_RESULT_IDS (install IDs first, then config IDs)
+         └─ quit    -> cleanup_run()
+       execute_module_list()  -> execute_module_by_id() sequentially
 ```
 
 ## Module Categories

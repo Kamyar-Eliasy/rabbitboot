@@ -19,6 +19,7 @@ ui_init() {
 ui_red()    { if (( UI_COLOR )); then printf '\033[31m%s\033[0m' "$*"; else printf '%s' "$*"; fi; }
 ui_green()  { if (( UI_COLOR )); then printf '\033[32m%s\033[0m' "$*"; else printf '%s' "$*"; fi; }
 ui_yellow() { if (( UI_COLOR )); then printf '\033[33m%s\033[0m' "$*"; else printf '%s' "$*"; fi; }
+ui_blue()   { if (( UI_COLOR )); then printf '\033[34m%s\033[0m' "$*"; else printf '%s' "$*"; fi; }
 ui_cyan()   { if (( UI_COLOR )); then printf '\033[36m%s\033[0m' "$*"; else printf '%s' "$*"; fi; }
 
 ui_info()    { ui_cyan   "$*"; printf '\n'; }

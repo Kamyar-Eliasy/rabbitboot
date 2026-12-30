@@ -7,7 +7,7 @@ _RABBITBOOT_CONNECTIVITY_LOADED=1
 
 CONNECTIVITY_HOSTS=${CONNECTIVITY_HOSTS:-"google.com cloudflare.com 1.1.1.1 8.8.8.8"}
 CONNECTIVITY_HTTP_URLS=${CONNECTIVITY_HTTP_URLS:-"https://www.google.com/generate_204 https://1.1.1.1"}
-CONNECTIVITY_TIMEOUT=${CONNECTIVITY_TIMEOUT:-3}
+CONNECTIVITY_TIMEOUT=${CONNECTIVITY_TIMEOUT:-5}
 
 # Returns 0 if the internet is reachable, non-zero otherwise. Never crashes.
 # Strategy:

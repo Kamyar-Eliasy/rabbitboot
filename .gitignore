@@ -1,0 +1,25 @@
+# Runtime logs (created at runtime, never committed)
+logs/
+
+# Runtime temporary files and captured module output
+tmp/
+
+# Runtime/sensitive configuration
+config/
+*.local
+.env
+.env.*
+
+# Credentials and keys must never be committed
+*.pem
+*.key
+*.p12
+id_rsa*
+id_ed25519*
+*.secret
+
+# Local test artifacts
+tests/artifacts/
+*.bats.tmp
+test-results/
+coverage/
