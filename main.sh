@@ -62,7 +62,7 @@ rabbitboot_log_security_notice() {
     fi
 }
 
-# Wait for an explicit user confirmation during the startup sequence.
+# Wait for an explicit user confirmation.
 # Returns 0 on Enter/yes, 1 on Q/no or EOF.
 rabbitboot_confirm() {
     local prompt=$1 input
@@ -90,10 +90,9 @@ rabbitboot_prompt_loop() {
         if (( rc == 0 )); then
             log_info "User selected modules: ${MENU_RESULT_IDS[*]}"
             execute_module_list "${MENU_RESULT_IDS[@]}" || true
-            if (( MODULE_FAILURES == 0 )); then
-                menu_set_notice "All selected modules completed successfully." "success"
-            else
-                menu_set_notice "Completed with ${MODULE_FAILURES} failed module(s)." "warn"
+            if ! rabbitboot_confirm "Execution complete. Return to the main menu?"; then
+                log_info "User chose not to return to the main menu after module execution."
+                break
             fi
             log_info "Returned to main menu after module execution."
             continue

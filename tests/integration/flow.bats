@@ -106,6 +106,34 @@ pty_send() {
     printf '%b' "$1" >&9
 }
 
+# Wait until the given fixed string occurs more times than the baseline count.
+pty_wait_for_new() {
+    local pattern=$1 before=$2 i count
+    for (( i = 0; i < 240; i++ )); do
+        count=$(grep -ao -- "$pattern" "$PTY_OUT" 2>/dev/null | wc -l)
+        if (( count > before )); then
+            return 0
+        fi
+        if ! kill -0 "$PTY_SCRIPT_PID" 2>/dev/null; then
+            count=$(grep -ao -- "$pattern" "$PTY_OUT" 2>/dev/null | wc -l)
+            (( count > before ))
+            return
+        fi
+        sleep 0.05
+    done
+    return 1
+}
+
+# Wait for the execution summary, confirm with Enter, and wait for the reopened menu.
+pty_ack_execution() {
+    pty_wait_for "Execution Summary"
+    pty_wait_for "Return to the main menu?"
+    local before_menu
+    before_menu=$(grep -ao -- "Selected: 0" "$PTY_OUT" 2>/dev/null | wc -l)
+    pty_send '\n'
+    pty_wait_for_new "Selected: 0" "$before_menu"
+}
+
 # Startup confirmation prompts.
 pty_confirm_first() {
     pty_wait_for "Continue to module discovery?"
@@ -179,7 +207,9 @@ pty_finish() {
     pty_enter_menu
     # Select both install modules, confirm to enter config, select it,
     # confirm to enter review, confirm execution, then quit.
-    pty_send ' \x1b[B \r\r \r\r\rq'
+    pty_send ' \x1b[B \r\r \r\r\r'
+    pty_ack_execution
+    pty_send 'q'
     local rc=0
     pty_finish || rc=$?
     [ "$rc" -eq 0 ]
@@ -196,8 +226,10 @@ pty_finish() {
     [[ $output == *"Continue to module discovery?"* ]]
     [[ $output == *"Open the main menu?"* ]]
 
-    # Completion notice (failure case) is shown at the top when the menu reopens.
-    [[ $output == *"[!] Completed with 1 failed module(s)."* ]]
+    # Detailed execution summary is shown before the menu and confirmed with Enter.
+    [[ $output == *"Execution Summary"* ]]
+    [[ $output == *"Return to the main menu?"* ]]
+    [[ $output != *"Completed with 1 failed module(s)."* ]]
 
     # All three stages were visited.
     [[ $output == *"Software Installation"* ]]
@@ -214,9 +246,10 @@ pty_finish() {
     [ "$(cat "$MARKER")" = $'M_S_one
 M_S_two
 C_S_three' ]
-    [[ $output == *"[1] One Install: success"* ]]
-    [[ $output == *"[2] Two Install: failed (exit 5)"* ]]
-    [[ $output == *"[3] Three Config: success"* ]]
+    [[ $output == *"[1] One Install"*"Status: Successfully Completed"*"[2] Two Install"*"Status: Failed"*"Reason: Module exited with code 5."*"[3] Three Config"*"Status: Successfully Completed"* ]]
+    [[ $output == *"Total Modules: 3"* ]]
+    [[ $output == *"Successful:    2"* ]]
+    [[ $output == *"Failed:        1"* ]]
 
     # Log file created with all key events.
     local log
@@ -231,21 +264,48 @@ C_S_three' ]
     grep -q "RabbitBoot shutdown complete" "$log"
 }
 
-@test "successful run shows success notice when the menu reopens" {
+@test "successful run shows execution summary, waits for Enter, and reopens menu" {
     add_module M_S_one "One Install" 0
 
     start_pty_app "$(tui_cmd)"
     pty_enter_menu
-    # Select the install module, confirm through config/review, confirm, then quit.
-    pty_send ' \r\r\r\r\rq'
+    # Select the install module, confirm through config/review, confirm execution.
+    pty_send ' \r\r\r\r\r'
+    pty_ack_execution
+    pty_send 'q'
     local rc=0
     pty_finish || rc=$?
     [ "$rc" -eq 0 ]
 
     local output
     output=$(cat "$PTY_OUT")
-    [[ $output == *"[SUCCESS] All selected modules completed successfully."* ]]
+    [[ $output == *"Execution Summary"* ]]
+    [[ $output == *"[1] One Install"*"Status: Successfully Completed"* ]]
+    [[ $output == *"Total Modules: 1"* ]]
+    [[ $output == *"Successful:    1"* ]]
+    [[ $output == *"Failed:        0"* ]]
+    [[ $output == *"Return to the main menu?"* ]]
+    [[ $output != *"All selected modules completed successfully."* ]]
     [ "$(cat "$MARKER")" = "M_S_one" ]
+}
+
+@test "Q at execution summary confirmation exits RabbitBoot" {
+    add_module M_S_one "One Install" 0
+
+    start_pty_app "$(tui_cmd)"
+    pty_enter_menu
+    pty_send ' \r\r\r\r\r'
+    pty_wait_for "Execution Summary"
+    pty_wait_for "Return to the main menu?"
+    pty_send 'q\n'
+    local rc=0
+    pty_finish || rc=$?
+    [ "$rc" -eq 0 ]
+
+    [ "$(cat "$MARKER")" = "M_S_one" ]
+    local log
+    log=$(ls "$WORK/app/logs"/RabbitBoot_*.log | head -n 1)
+    grep -q "User chose not to return to the main menu after module execution." "$log"
 }
 
 @test "modules execute only after Install and Confirm is activated" {
@@ -262,7 +322,7 @@ C_S_three' ]
 
     # Activate the highlighted Install and Confirm action.
     pty_send '\r'
-    pty_wait_for "Execution summary:"
+    pty_ack_execution
     [ -e "$MARKER" ]
     [ "$(cat "$MARKER")" = $'M_S_one
 C_S_three' ]
@@ -291,8 +351,9 @@ C_S_three' ]
     ! grep -q "Module execution started" "$log"
 
     # A fresh selection session starts cleanly with no old selections.
-    pty_send ' \r\r\r\r\rq'
-    pty_wait_for "Execution summary:"
+    pty_send ' \r\r\r\r\r'
+    pty_ack_execution
+    pty_send 'q'
     local rc=0
     pty_finish || rc=$?
     [ "$rc" -eq 0 ]
@@ -337,7 +398,7 @@ C_S_three' ]
     output=$(cat "$PTY_OUT")
     [[ $output == *"Final Confirmation"* ]]
     [[ $output == *"Selected Modules: 0"* ]]
-    [[ $output != *"Execution summary:"* ]]
+    [[ $output != *"Execution Summary"* ]]
     [[ $output != *"Running module"* ]]
 }
 
@@ -349,8 +410,9 @@ C_S_three' ]
     start_pty_app "$(tui_cmd)"
     pty_enter_menu
     # Select Alpha only, confirm through both stages, confirm execution, then quit.
-    pty_send ' \r\r\r\r\rq'
-    pty_wait_for "Execution summary:"
+    pty_send ' \r\r\r\r\r'
+    pty_ack_execution
+    pty_send 'q'
     local rc=0
     pty_finish || rc=$?
     [ "$rc" -eq 0 ]
@@ -371,8 +433,9 @@ C_S_three' ]
     start_pty_app "$(tui_cmd)"
     pty_enter_menu
     # Skip installation selection, select Gamma, confirm through stages, then quit.
-    pty_send '\r\r \r\r\rq'
-    pty_wait_for "Execution summary:"
+    pty_send '\r\r \r\r\r'
+    pty_ack_execution
+    pty_send 'q'
     local rc=0
     pty_finish || rc=$?
     [ "$rc" -eq 0 ]
@@ -465,7 +528,9 @@ EOF
 
     start_pty_app "cd / && $(tui_cmd)"
     pty_enter_menu
-    pty_send ' \r\r\r\r\rq'
+    pty_send ' \r\r\r\r\r'
+    pty_ack_execution
+    pty_send 'q'
     local rc=0
     pty_finish || rc=$?
     [ "$rc" -eq 0 ]
