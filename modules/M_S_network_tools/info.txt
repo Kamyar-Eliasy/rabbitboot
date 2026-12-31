@@ -1,0 +1,3 @@
+Network Tools
+Installs command-line network utilities: curl, wget, dig, traceroute, mtr and tcpdump.
+Installs only; does not modify network, DNS, routing, or firewall configuration.
