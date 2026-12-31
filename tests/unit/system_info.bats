@@ -101,6 +101,28 @@ EOF
     [ "$SYS_PACKAGE_MANAGER" = "Zypper" ]
 }
 
+@test "detects Pacman on Arch-based distributions" {
+    cat > "$OS_FILE" <<'EOF'
+NAME="Arch Linux"
+ID=arch
+ID_LIKE="arch"
+VERSION_ID="rolling"
+EOF
+    make_fake_cmd pacman 0
+    PATH="$FAKE_BIN:/usr/bin:/bin" system_info_collect
+    [ "$SYS_PACKAGE_MANAGER" = "Pacman" ]
+
+    cat > "$OS_FILE" <<'EOF'
+NAME="Manjaro Linux"
+ID=manjaro
+ID_LIKE="arch"
+VERSION_ID="rolling"
+EOF
+    SYS_COLLECTED=0
+    PATH="$FAKE_BIN:/usr/bin:/bin" system_info_collect
+    [ "$SYS_PACKAGE_MANAGER" = "Pacman" ]
+}
+
 @test "missing system utilities do not crash and yield Unknown/fallback values" {
     # Empty PATH means uname, nproc, df, awk are unavailable.
     PATH="$FAKE_BIN" system_info_collect
@@ -117,7 +139,7 @@ EOF
     PATH="$FAKE_BIN:$PATH" system_info_collect
     [ "$SYS_OS_NAME" = "Unknown" ]
     [ "$SYS_OS_VERSION" = "Unknown" ]
-    case $SYS_PACKAGE_MANAGER in APT|DNF|YUM|Zypper|Unknown) true ;; *) false ;; esac
+    case $SYS_PACKAGE_MANAGER in APT|DNF|YUM|Pacman|Zypper|Unknown) true ;; *) false ;; esac
 }
 
 @test "system_info_display prints all required labels" {
@@ -165,6 +187,22 @@ VERSION_ID="12"
 PPP
     rm -f "$FAKE_BIN/apt-get"
     make_fake_cmd dnf 0
+    SYS_COLLECTED=0
+    PATH="$FAKE_BIN" system_info_collect
+    [ "$SYS_PACKAGE_MANAGER" = "Unknown" ]
+
+    make_fake_cmd pacman 0
+    cat > "$OS_FILE" <<'PPP'
+NAME="Arch Linux"
+ID=arch
+VERSION_ID="rolling"
+PPP
+    SYS_COLLECTED=0
+    PATH="$FAKE_BIN" system_info_collect
+    [ "$SYS_PACKAGE_MANAGER" = "Pacman" ]
+
+    rm -f "$FAKE_BIN/pacman"
+    make_fake_cmd apt-get 0
     SYS_COLLECTED=0
     PATH="$FAKE_BIN" system_info_collect
     [ "$SYS_PACKAGE_MANAGER" = "Unknown" ]

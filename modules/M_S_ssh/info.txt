@@ -1,0 +1,3 @@
+OpenSSH Server
+Installs the OpenSSH Server package using the detected package manager.
+Installs only; does not configure or manage the SSH service.

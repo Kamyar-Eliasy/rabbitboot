@@ -29,7 +29,7 @@ export RABBITBOOT_ROOT
 # Load core modules (each defines functions and globals only).
 _rabbitboot_load_core() {
     local name file
-    for name in ui logger system_info connectivity module_discovery module_executor menu validator cleanup; do
+    for name in ui logger system_info package_manager connectivity module_discovery module_executor menu validator cleanup; do
         file="${RABBITBOOT_ROOT}/core/${name}.sh"
         if [[ ! -r $file ]]; then
             printf 'RabbitBoot: missing core file: %s\n' "$file" >&2

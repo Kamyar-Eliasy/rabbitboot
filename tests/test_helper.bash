@@ -23,6 +23,8 @@ setup_rabbitboot_env() {
     # shellcheck source=/dev/null
     source "$TEST_ROOT/core/system_info.sh"
     # shellcheck source=/dev/null
+    source "$TEST_ROOT/core/package_manager.sh"
+    # shellcheck source=/dev/null
     source "$TEST_ROOT/core/connectivity.sh"
     # shellcheck source=/dev/null
     source "$TEST_ROOT/core/module_discovery.sh"

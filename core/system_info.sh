@@ -91,6 +91,7 @@ _si_detect_package_manager() {
         *" debian "*|*" ubuntu "*|*" linuxmint "*|*" pop "*|*" kali "*|*" raspbian "*) family="apt" ;;
         *" fedora "*|*" rhel "*|*" centos "*|*" rocky "*|*" almalinux "*) family="dnf" ;;
         *" suse "*|*" opensuse "*|*" sles "*|*" opensuse-leap "*|*" opensuse-tumbleweed "*) family="zypper" ;;
+        *" arch "*|*" archlinux "*|*" manjaro "*|*" endeavouros "*|*" garuda "*|*" cachyos "*) family="pacman" ;;
     esac
 
     _si_pm_available() {
@@ -100,6 +101,7 @@ _si_detect_package_manager() {
             dnf) command -v dnf >/dev/null 2>&1 ;;
             yum) command -v yum >/dev/null 2>&1 ;;
             zypper) command -v zypper >/dev/null 2>&1 ;;
+            pacman) command -v pacman >/dev/null 2>&1 ;;
             *) return 1 ;;
         esac
     }
@@ -120,6 +122,9 @@ _si_detect_package_manager() {
         zypper)
             if _si_pm_available zypper; then printf 'Zypper'; else printf 'Unknown'; fi
             return ;;
+        pacman)
+            if _si_pm_available pacman; then printf 'Pacman'; else printf 'Unknown'; fi
+            return ;;
     esac
 
     # Fallback only when the distribution family could not be identified.
@@ -127,6 +132,7 @@ _si_detect_package_manager() {
     elif _si_pm_available dnf; then printf 'DNF'
     elif _si_pm_available yum; then printf 'YUM'
     elif _si_pm_available zypper; then printf 'Zypper'
+    elif _si_pm_available pacman; then printf 'Pacman'
     else printf 'Unknown'
     fi
 }
