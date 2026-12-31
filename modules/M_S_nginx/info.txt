@@ -1,0 +1,3 @@
+Nginx
+Installs the Nginx web server package using the detected package manager.
+Installs only; does not configure, enable, or start Nginx.
