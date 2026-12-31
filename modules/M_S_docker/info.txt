@@ -1,0 +1,3 @@
+Docker Engine
+Installs Docker Engine and the modern Docker Compose plugin independently.
+Installs only; does not configure Docker, manage the daemon, add repositories, or run containers.
