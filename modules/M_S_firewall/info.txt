@@ -1,0 +1,3 @@
+Firewall
+Installs the distribution-appropriate firewall package (UFW or firewalld).
+Installs only; does not enable, activate, or configure firewall rules.
