@@ -1,0 +1,3 @@
+Fail2ban
+Installs the Fail2ban intrusion prevention software package.
+Installs only; does not configure jails, enable, or start Fail2ban.
