@@ -27,10 +27,15 @@ infrastructure required to discover, describe and execute modules safely.
 - Startup sequence: banner, system information, user confirmation, module discovery,
   connectivity check (5-second timeout), user confirmation, usage instructions and main
   menu (never repeated after module execution).
-- After module execution, the reopened menu shows a success/failure notice at the top.
+- After module execution, a detailed `Execution Summary` in execution order reports
+  each module's actual outcome (`Already Installed`, `Successfully Installed`,
+  `Successfully Configured`, `Successfully Completed`, `Failed`, or `Skipped`), optional
+  action/failure reason, and successful/failed/skipped counts. Modules report outcomes
+  through `RABBITBOOT_RESULT_FILE`; missing/invalid results fall back to exit-code
+  status. Enter reopens the menu and Q exits.
 - System information: distribution, version, kernel, CPU model, CPU cores, total/available
   RAM, total/available disk, architecture and detected package manager
-  (APT, DNF, YUM, Zypper). If the distribution family is known but its native package
+  (APT, DNF, YUM, Pacman, Zypper). If the distribution family is known but its native package
   manager is missing, `Unknown` is shown (no unrelated manager is substituted). Missing
   utilities yield `Unknown` instead of crashing.
 - Module discovery validates naming, required files (`module.sh`, `info.txt`),
@@ -140,6 +145,7 @@ rabbitboot/
 │   ├── menu.sh
 │   ├── logger.sh
 │   ├── system_info.sh
+│   ├── package_manager.sh
 │   ├── module_discovery.sh
 │   ├── module_executor.sh
 │   ├── connectivity.sh
@@ -239,7 +245,7 @@ BATS=/tmp/bats-core/bin/bats ./tests/run_tests.sh
 
 Test coverage includes: root/sudo enforcement (non-root startup is refused), system info
 detection and missing utilities, package manager detection (including no cross-family
-fallback), module discovery (valid/invalid/prefix/
+fallback), shared package manager helpers and state queries, module discovery (valid/invalid/prefix/
 missing files/non-executable/empty metadata/symlinks), multi-step menu rendering and
 stage separation (internal prefixes hidden), keyboard selection persistence, review
 content/counts, cancel and confirmation flow, interactive vs non-interactive terminal

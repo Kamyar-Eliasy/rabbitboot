@@ -63,6 +63,16 @@ Configures the official Docker repository for this distribution.
 - Is executed as `./module.sh` with its working directory set to the module directory.
 - Should exit `0` on success and non-zero on failure. The exact exit code is displayed
   and logged.
+- May report its actual outcome through the file path in `RABBITBOOT_RESULT_FILE`
+  (when set by Core). Use simple `key=value` lines:
+  - `status=` one of `already_installed`, `installed`, `configured`, `completed`,
+    `failed`, `skipped`.
+  - `action=` optional short description of the operation performed.
+  - `reason=` optional short failure reason.
+  - If no valid status is reported, Core falls back to `completed` for exit `0` and
+    `failed` for non-zero exits. An exit code of `0` never implies `installed`; modules
+    such as package installers must explicitly report `already_installed` vs
+    `installed`.
 - stdout and stderr are captured separately to protected files (`module_<id>.out` and
   `module_<id>.err`, mode `600` inside a `700` directory) and are **not** shown in the
   interactive menu. Do not print secrets to stdout/stderr; treat the capture files as
@@ -72,6 +82,9 @@ Configures the official Docker repository for this distribution.
 - Modules are trusted executable code and are **not sandboxed**. Only install modules you
   trust.
 - Modules should be idempotent and avoid destructive actions without confirmation.
+- Installation modules should reuse Core package manager support: detect the package
+  manager with `core/system_info.sh` and use `core/package_manager.sh` for package
+  state queries and installation commands instead of duplicating package manager logic.
 
 Example non-destructive module (placeholder):
 
@@ -79,7 +92,30 @@ Example non-destructive module (placeholder):
 #!/usr/bin/env bash
 set -u
 printf 'My module ran successfully.\n'
+if [[ -n ${RABBITBOOT_RESULT_FILE:-} ]]; then
+    {
+        printf 'status=completed\n'
+        printf 'action=Module task completed.\n'
+    } > "$RABBITBOOT_RESULT_FILE"
+fi
 exit 0
+```
+
+Example package-install module result reporting:
+
+```bash
+if package_already_installed; then
+    printf 'status=already_installed\n' > "$RABBITBOOT_RESULT_FILE"
+    printf 'action=No installation required.\n' >> "$RABBITBOOT_RESULT_FILE"
+else
+    install_package || {
+        printf 'status=failed\n' > "$RABBITBOOT_RESULT_FILE"
+        printf 'reason=Package installation failed.\n' >> "$RABBITBOOT_RESULT_FILE"
+        exit 1
+    }
+    printf 'status=installed\n' > "$RABBITBOOT_RESULT_FILE"
+    printf 'action=Package installation completed.\n' >> "$RABBITBOOT_RESULT_FILE"
+fi
 ```
 
 ## Testing a New Module
@@ -106,8 +142,9 @@ EOF
 3. Continue to Final Confirmation and confirm the module is listed; the module is not
    executed before activating `Install and Confirm`.
 4. Activate `Install and Confirm` and confirm the result line shows success or failure,
-   the exit code and the capture file paths. Inspect the capture files if you need to
-   debug module output.
+   the exit code and the capture file paths. Then confirm the final `Execution Summary`
+   reports the expected status (and action/reason), and test both Enter (return to menu)
+   and Q (quit). Inspect the capture files if you need to debug module output.
 
 ## Notes and Limitations
 
