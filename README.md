@@ -4,10 +4,11 @@ RabbitBoot is a modular Linux server bootstrap and management framework written 
 This initial version provides the interactive terminal menu and the minimal Core
 infrastructure required to discover, describe and execute modules safely.
 
-> **Scope of this version:** only the menu system and Core infrastructure are implemented.
-> No real software installation or system configuration modules are included. The two
-> example modules (`M_S_example`, `C_S_example`) only print a message and never modify
-> the operating system.
+> **Scope of this version:** the menu system, Core infrastructure, and installation-only
+> software modules (`M_S_ssh`, `M_S_docker`, `M_S_python`, `M_S_monitoring_tools`,
+> `M_S_network_tools`, `M_S_fail2ban`, `M_S_firewall`, `M_S_nginx`, `M_S_kubernetes`)
+> are implemented. Configuration modules are not implemented yet; `M_S_example` and
+> `C_S_example` remain non-destructive placeholders.
 
 ## Features
 
@@ -260,8 +261,12 @@ cleanup, and `SIGINT`/`SIGTERM` handling.
 
 - The interactive menu requires a real terminal (TTY) on stdin and stdout; it cannot be
   driven by piped input.
-- Only the menu and minimal Core are implemented; no real installation or configuration
-  modules exist yet (examples are non-destructive placeholders).
+- Real configuration modules are not implemented yet; `C_S_example` is a non-destructive
+  placeholder. Software installation modules are installation-only and do not configure
+  services, configuration files, firewalls, clusters, or repositories.
+- Service auto-start prevention during package installation uses a temporary `policy-rc.d`
+  only on APT-based distributions. On DNF, YUM, Pacman and Zypper, installation fails
+  safely with a clear limitation because no safe temporary suppression mechanism is used.
 - `SIGINT`/`SIGTERM` are handled between operations; a signal received while a module is
   running is handled after the module process returns (the module itself is not killed
   automatically by RabbitBoot).
@@ -277,8 +282,8 @@ cleanup, and `SIGINT`/`SIGTERM` handling.
 
 ## Roadmap
 
-- Implement real software installation modules (for example `M_S_docker`, `M_S_nginx`,
-  `M_S_postgresql`).
+- Implement remaining software installation modules (for example `M_S_postgresql`,
+  `M_S_git`) and real system configuration modules.
 - Implement real system configuration modules (for example `C_S_ssh`, `C_S_firewall`,
   `C_S_hostname`).
 - Load connectivity targets and other options from a config file under `config/`.
