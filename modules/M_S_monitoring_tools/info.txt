@@ -1,0 +1,3 @@
+Monitoring Tools
+Installs lightweight command-line utilities: htop, iotop (or iotop-c), ncdu and lsof.
+Installs only; does not configure monitoring agents, schedules, or services.
