@@ -10,17 +10,16 @@ setup_module_test_env() {
     FAKE_LOG="$TEST_ROOT/commands.log"
     OS_FILE="$TEST_ROOT/os-release"
     RESULT_FILE="$TEST_ROOT/module.result"
-    POLICY_FILE="$TEST_ROOT/etc/policy-rc.d"
     mkdir -p "$FAKE_BIN" "$SAFE_BIN" "$FAKE_STATE_DIR/installed" \
-        "$FAKE_STATE_DIR/available" "$TEST_ROOT/etc"
+        "$FAKE_STATE_DIR/available"
     : > "$FAKE_LOG"
     _link_safe_utilities
 
-    export FAKE_BIN FAKE_STATE_DIR FAKE_LOG OS_FILE RESULT_FILE POLICY_FILE
-    export RABBITBOOT_POLICY_RC_D="$POLICY_FILE"
+    export FAKE_BIN FAKE_STATE_DIR FAKE_LOG OS_FILE RESULT_FILE
     export TMPDIR="$TEST_ROOT/tmp"
     export RABBITBOOT_OS_RELEASE="$OS_FILE"
     unset FAKE_INSTALL_RC FAKE_INSTALL_NO_STATE FAKE_AVAIL_RC
+    unset FAKE_INSTALL_FAIL_PACKAGE FAKE_INSTALL_STDERR
     unset FAKE_QUERY_RC FAKE_QUERY_FAIL_PACKAGE FAKE_QUERY_FAIL_CODE
 }
 
@@ -112,22 +111,21 @@ pkg="${!#}"
 if [[ -f "$FAKE_STATE_DIR/available/$pkg" ]]; then
     exit 0
 fi
+printf 'E: No packages found\n' >&2
 exit 100
 EOF
     cat > "$FAKE_BIN/apt-get" <<'EOF'
 #!/usr/bin/env bash
 printf 'apt-get %s\n' "$*" >> "$FAKE_LOG"
-if [[ -e ${RABBITBOOT_POLICY_RC_D:-} ]]; then
-    printf 'present\n' >> "$FAKE_STATE_DIR/policy-seen"
-    cat "$RABBITBOOT_POLICY_RC_D" >> "$FAKE_STATE_DIR/policy-seen"
-    stat -c 'mode=%a' -- "$RABBITBOOT_POLICY_RC_D" >> "$FAKE_STATE_DIR/policy-seen"
-else
-    printf 'absent\n' >> "$FAKE_STATE_DIR/policy-seen"
+pkg="${!#}"
+if [[ -n ${FAKE_INSTALL_FAIL_PACKAGE:-} && $pkg == "$FAKE_INSTALL_FAIL_PACKAGE" ]]; then
+    printf 'simulated installation failure for %s\n' "$pkg" >&2
+    exit "${FAKE_INSTALL_RC:-100}"
 fi
-if [[ ${FAKE_INSTALL_RC:-0} != 0 ]]; then
+if [[ -z ${FAKE_INSTALL_FAIL_PACKAGE:-} && ${FAKE_INSTALL_RC:-0} != 0 ]]; then
+    [[ -n ${FAKE_INSTALL_STDERR:-} ]] && printf '%s\n' "$FAKE_INSTALL_STDERR" >&2
     exit "$FAKE_INSTALL_RC"
 fi
-pkg="${!#}"
 if [[ ${FAKE_INSTALL_NO_STATE:-0} != 1 ]]; then
     : > "$FAKE_STATE_DIR/installed/$pkg"
 fi
@@ -140,19 +138,25 @@ setup_dnf_fakes() {
     cat > "$FAKE_BIN/dnf" <<'EOF'
 #!/usr/bin/env bash
 printf 'dnf %s\n' "$*" >> "$FAKE_LOG"
-if [[ ${1:-} == --cacheonly && ${2:-} == info ]]; then
+if [[ ${1:-} == info ]]; then
     if [[ -n ${FAKE_AVAIL_RC:-} ]]; then
         exit "$FAKE_AVAIL_RC"
     fi
     pkg="${!#}"
     [[ -f "$FAKE_STATE_DIR/available/$pkg" ]] && exit 0
+    printf 'Error: No matching Packages to list\n' >&2
     exit 1
 fi
 if [[ ${1:-} == install ]]; then
-    if [[ ${FAKE_INSTALL_RC:-0} != 0 ]]; then
+    pkg="${!#}"
+    if [[ -n ${FAKE_INSTALL_FAIL_PACKAGE:-} && $pkg == "$FAKE_INSTALL_FAIL_PACKAGE" ]]; then
+        printf 'simulated installation failure for %s\n' "$pkg" >&2
+        exit "${FAKE_INSTALL_RC:-100}"
+    fi
+    if [[ -z ${FAKE_INSTALL_FAIL_PACKAGE:-} && ${FAKE_INSTALL_RC:-0} != 0 ]]; then
+        [[ -n ${FAKE_INSTALL_STDERR:-} ]] && printf '%s\n' "$FAKE_INSTALL_STDERR" >&2
         exit "$FAKE_INSTALL_RC"
     fi
-    pkg="${!#}"
     if [[ ${FAKE_INSTALL_NO_STATE:-0} != 1 ]]; then
         : > "$FAKE_STATE_DIR/installed/$pkg"
     fi
@@ -167,19 +171,25 @@ setup_yum_fakes() {
     cat > "$FAKE_BIN/yum" <<'EOF'
 #!/usr/bin/env bash
 printf 'yum %s\n' "$*" >> "$FAKE_LOG"
-if [[ ${1:-} == -C && ${2:-} == info ]]; then
+if [[ ${1:-} == info ]]; then
     if [[ -n ${FAKE_AVAIL_RC:-} ]]; then
         exit "$FAKE_AVAIL_RC"
     fi
     pkg="${!#}"
     [[ -f "$FAKE_STATE_DIR/available/$pkg" ]] && exit 0
+    printf 'Error: No matching Packages to list\n' >&2
     exit 1
 fi
 if [[ ${1:-} == install ]]; then
-    if [[ ${FAKE_INSTALL_RC:-0} != 0 ]]; then
+    pkg="${!#}"
+    if [[ -n ${FAKE_INSTALL_FAIL_PACKAGE:-} && $pkg == "$FAKE_INSTALL_FAIL_PACKAGE" ]]; then
+        printf 'simulated installation failure for %s\n' "$pkg" >&2
+        exit "${FAKE_INSTALL_RC:-100}"
+    fi
+    if [[ -z ${FAKE_INSTALL_FAIL_PACKAGE:-} && ${FAKE_INSTALL_RC:-0} != 0 ]]; then
+        [[ -n ${FAKE_INSTALL_STDERR:-} ]] && printf '%s\n' "$FAKE_INSTALL_STDERR" >&2
         exit "$FAKE_INSTALL_RC"
     fi
-    pkg="${!#}"
     if [[ ${FAKE_INSTALL_NO_STATE:-0} != 1 ]]; then
         : > "$FAKE_STATE_DIR/installed/$pkg"
     fi
@@ -211,13 +221,19 @@ if [[ ${1:-} == -Si ]]; then
     fi
     pkg="${!#}"
     [[ -f "$FAKE_STATE_DIR/available/$pkg" ]] && exit 0
+    printf "error: package '%s' was not found\n" "$pkg" >&2
     exit 1
 fi
 if [[ ${1:-} == --noconfirm ]]; then
-    if [[ ${FAKE_INSTALL_RC:-0} != 0 ]]; then
+    pkg="${!#}"
+    if [[ -n ${FAKE_INSTALL_FAIL_PACKAGE:-} && $pkg == "$FAKE_INSTALL_FAIL_PACKAGE" ]]; then
+        printf 'simulated installation failure for %s\n' "$pkg" >&2
+        exit "${FAKE_INSTALL_RC:-100}"
+    fi
+    if [[ -z ${FAKE_INSTALL_FAIL_PACKAGE:-} && ${FAKE_INSTALL_RC:-0} != 0 ]]; then
+        [[ -n ${FAKE_INSTALL_STDERR:-} ]] && printf '%s\n' "$FAKE_INSTALL_STDERR" >&2
         exit "$FAKE_INSTALL_RC"
     fi
-    pkg="${!#}"
     if [[ ${FAKE_INSTALL_NO_STATE:-0} != 1 ]]; then
         : > "$FAKE_STATE_DIR/installed/$pkg"
     fi
@@ -237,13 +253,19 @@ if [[ " $* " == *" info "* ]]; then
     fi
     pkg="${!#}"
     [[ -f "$FAKE_STATE_DIR/available/$pkg" ]] && exit 0
+    printf "package '%s' not found\n" "$pkg" >&2
     exit 104
 fi
 if [[ " $* " == *" install "* ]]; then
-    if [[ ${FAKE_INSTALL_RC:-0} != 0 ]]; then
+    pkg="${!#}"
+    if [[ -n ${FAKE_INSTALL_FAIL_PACKAGE:-} && $pkg == "$FAKE_INSTALL_FAIL_PACKAGE" ]]; then
+        printf 'simulated installation failure for %s\n' "$pkg" >&2
+        exit "${FAKE_INSTALL_RC:-100}"
+    fi
+    if [[ -z ${FAKE_INSTALL_FAIL_PACKAGE:-} && ${FAKE_INSTALL_RC:-0} != 0 ]]; then
+        [[ -n ${FAKE_INSTALL_STDERR:-} ]] && printf '%s\n' "$FAKE_INSTALL_STDERR" >&2
         exit "$FAKE_INSTALL_RC"
     fi
-    pkg="${!#}"
     if [[ ${FAKE_INSTALL_NO_STATE:-0} != 1 ]]; then
         : > "$FAKE_STATE_DIR/installed/$pkg"
     fi
@@ -293,21 +315,27 @@ system_info_collect() {
 EOF
 }
 
-run_module_with_root() {
-    local root=$1 module=$2
+run_module_with_root_result() {
+    local root=$1 module=$2 result_file=$3
     run unshare -r env \
         PATH="$FAKE_BIN:$SAFE_BIN" \
         RABBITBOOT_ROOT="$root" \
         RABBITBOOT_OS_RELEASE="$OS_FILE" \
-        RABBITBOOT_RESULT_FILE="$RESULT_FILE" \
-        RABBITBOOT_POLICY_RC_D="$POLICY_FILE" \
+        RABBITBOOT_RESULT_FILE="$result_file" \
         TMPDIR="$TMPDIR" \
         /bin/bash "$module"
 }
 
+run_module_with_root() {
+    run_module_with_root_result "$1" "$2" "$RESULT_FILE"
+}
+
+run_module_with_result() {
+    run_module_with_root_result "$TEST_ROOT" "$1" "$2"
+}
+
 run_module() {
-    local module=$1
-    run_module_with_root "$TEST_ROOT" "$module"
+    run_module_with_root "$TEST_ROOT" "$1"
 }
 
 make_fake_executable() {

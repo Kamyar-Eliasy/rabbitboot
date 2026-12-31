@@ -158,77 +158,99 @@ EOF
     grep -q '^pacman -Q openssh$' "$FAKE_LOG"
 }
 
-@test "APT install uses non-interactive command with temporary policy-rc.d suppression" {
+@test "APT installs non-interactively without touching policy-rc.d" {
     cat > "$FAKE_BIN/apt-get" <<'EOF'
 #!/usr/bin/env bash
 printf 'apt-get %s\n' "$*" >> "$FAKE_LOG"
-[[ -f $RABBITBOOT_POLICY_RC_D ]] && printf 'policy-present\n' >> "$FAKE_STATE_FILE"
-[[ -x $RABBITBOOT_POLICY_RC_D ]] && printf 'policy-executable\n' >> "$FAKE_STATE_FILE"
+printf 'DEBIAN_FRONTEND=%s\n' "${DEBIAN_FRONTEND:-}" >> "$FAKE_LOG"
 exit "${FAKE_INSTALL_RC:-0}"
 EOF
     chmod +x "$FAKE_BIN/apt-get"
     mkdir -p "$TEST_ROOT/etc"
-    export RABBITBOOT_POLICY_RC_D="$TEST_ROOT/etc/policy-rc.d"
-    export FAKE_STATE_FILE="$TEST_ROOT/policy-state"
+    local policy="$TEST_ROOT/etc/policy-rc.d"
+    printf '#!/bin/sh\nexit 0\n' > "$policy"
+    chmod 700 "$policy"
+    local before
+    before=$(cat "$policy")
     export PATH="$FAKE_BIN:/usr/bin:/bin"
-    : > "$FAKE_STATE_FILE"
 
     local rc=0
     package_manager_install APT openssh-server || rc=$?
     [ "$rc" -eq 0 ]
     grep -qx 'apt-get install -y openssh-server' "$FAKE_LOG"
-    grep -qx 'policy-present' "$FAKE_STATE_FILE"
-    grep -qx 'policy-executable' "$FAKE_STATE_FILE"
-    [ ! -e "$RABBITBOOT_POLICY_RC_D" ]
-    [ "$PACKAGE_MANAGER_SERVICE_SUPPRESSION" = "temporary-policy-rc.d" ]
+    grep -qx 'DEBIAN_FRONTEND=noninteractive' "$FAKE_LOG"
+    [ "$(cat "$policy")" = "$before" ]
 }
 
-@test "APT install cleans temporary policy-rc.d after installer failure" {
-    cat > "$FAKE_BIN/apt-get" <<'EOF'
+@test "DNF installs non-interactively with dnf install -y" {
+    cat > "$FAKE_BIN/dnf" <<'EOF'
 #!/usr/bin/env bash
-printf 'apt-get %s\n' "$*" >> "$FAKE_LOG"
-exit 100
+printf 'dnf %s\n' "$*" >> "$FAKE_LOG"
+exit "${FAKE_INSTALL_RC:-0}"
 EOF
-    chmod +x "$FAKE_BIN/apt-get"
-    export RABBITBOOT_POLICY_RC_D="$TEST_ROOT/etc/policy-rc.d"
-    mkdir -p "$TEST_ROOT/etc"
+    chmod +x "$FAKE_BIN/dnf"
     export PATH="$FAKE_BIN:/usr/bin:/bin"
 
     local rc=0
-    package_manager_install APT nginx || rc=$?
-    [ "$rc" -eq 100 ]
-    grep -qx 'apt-get install -y nginx' "$FAKE_LOG"
-    [ ! -e "$RABBITBOOT_POLICY_RC_D" ]
-    [ "$PACKAGE_MANAGER_SERVICE_SUPPRESSION" = "temporary-policy-rc.d" ]
+    package_manager_install DNF openssh-server || rc=$?
+    [ "$rc" -eq 0 ]
+    grep -qx 'dnf install -y openssh-server' "$FAKE_LOG"
+    ! grep -qE '^(apt-get|yum|pacman|zypper) ' "$FAKE_LOG"
 }
 
-@test "existing policy-rc.d is never overwritten and blocks installation" {
-    cat > "$FAKE_BIN/apt-get" <<'EOF'
+@test "YUM installs non-interactively with yum install -y" {
+    cat > "$FAKE_BIN/yum" <<'EOF'
 #!/usr/bin/env bash
-printf 'apt-get %s\n' "$*" >> "$FAKE_LOG"
-exit 0
+printf 'yum %s\n' "$*" >> "$FAKE_LOG"
+exit "${FAKE_INSTALL_RC:-0}"
 EOF
-    chmod +x "$FAKE_BIN/apt-get"
-    export RABBITBOOT_POLICY_RC_D="$TEST_ROOT/etc/policy-rc.d"
-    mkdir -p "$TEST_ROOT/etc"
-    printf '#!/bin/sh\nexit 0\n' > "$RABBITBOOT_POLICY_RC_D"
-    chmod 700 "$RABBITBOOT_POLICY_RC_D"
-    local before
-    before=$(cat "$RABBITBOOT_POLICY_RC_D")
+    chmod +x "$FAKE_BIN/yum"
     export PATH="$FAKE_BIN:/usr/bin:/bin"
 
     local rc=0
-    package_manager_install APT nginx || rc=$?
-    [ "$rc" -eq 3 ]
-    [ "$PACKAGE_MANAGER_SERVICE_SUPPRESSION" = "existing-policy-rc.d" ]
-    [ "$(cat "$RABBITBOOT_POLICY_RC_D")" = "$before" ]
-    [ ! -e "$FAKE_LOG" ] || [ ! -s "$FAKE_LOG" ]
+    package_manager_install YUM openssh-server || rc=$?
+    [ "$rc" -eq 0 ]
+    grep -qx 'yum install -y openssh-server' "$FAKE_LOG"
+    ! grep -qE '^(apt-get|dnf|pacman|zypper) ' "$FAKE_LOG"
 }
 
-@test "package managers without safe temporary suppression fail closed" {
-    local cmd pm
-    for pm in DNF YUM Pacman Zypper; do
+@test "Pacman installs non-interactively with --noconfirm -S" {
+    cat > "$FAKE_BIN/pacman" <<'EOF'
+#!/usr/bin/env bash
+printf 'pacman %s\n' "$*" >> "$FAKE_LOG"
+exit "${FAKE_INSTALL_RC:-0}"
+EOF
+    chmod +x "$FAKE_BIN/pacman"
+    export PATH="$FAKE_BIN:/usr/bin:/bin"
+
+    local rc=0
+    package_manager_install Pacman openssh || rc=$?
+    [ "$rc" -eq 0 ]
+    grep -qx 'pacman --noconfirm -S openssh' "$FAKE_LOG"
+    ! grep -qE '^(apt-get|dnf|yum|zypper) ' "$FAKE_LOG"
+}
+
+@test "Zypper installs non-interactively with zypper --non-interactive install" {
+    cat > "$FAKE_BIN/zypper" <<'EOF'
+#!/usr/bin/env bash
+printf 'zypper %s\n' "$*" >> "$FAKE_LOG"
+exit "${FAKE_INSTALL_RC:-0}"
+EOF
+    chmod +x "$FAKE_BIN/zypper"
+    export PATH="$FAKE_BIN:/usr/bin:/bin"
+
+    local rc=0
+    package_manager_install Zypper openssh || rc=$?
+    [ "$rc" -eq 0 ]
+    grep -qx 'zypper --non-interactive install openssh' "$FAKE_LOG"
+    ! grep -qE '^(apt-get|dnf|yum|pacman) ' "$FAKE_LOG"
+}
+
+@test "installation failure returns exact package manager exit code" {
+    local pm cmd rc
+    for pm in APT DNF YUM Pacman Zypper; do
         case $pm in
+            APT) cmd=apt-get ;;
             DNF) cmd=dnf ;;
             YUM) cmd=yum ;;
             Pacman) cmd=pacman ;;
@@ -236,20 +258,32 @@ EOF
         esac
         cat > "$FAKE_BIN/$cmd" <<EOF
 #!/usr/bin/env bash
-printf '$cmd %s\n' "\$*" >> "\$FAKE_LOG"
-exit 0
+printf '$cmd %s\\n' "\$*" >> "\$FAKE_LOG"
+exit 100
 EOF
         chmod +x "$FAKE_BIN/$cmd"
         export PATH="$FAKE_BIN:/usr/bin:/bin"
-        local rc=0
+        rc=0
         package_manager_install "$pm" testpkg || rc=$?
-        [ "$rc" -eq 3 ]
-        [ "$PACKAGE_MANAGER_SERVICE_SUPPRESSION" = "unsupported" ]
-        ! grep -q "^${cmd} " "$FAKE_LOG"
+        [ "$rc" -eq 100 ]
     done
 }
 
-@test "package_manager_install rejects unknown package managers" {
+@test "installer error output is not concealed" {
+    cat > "$FAKE_BIN/dnf" <<'EOF'
+#!/usr/bin/env bash
+printf 'simulated repository failure\n' >&2
+exit 1
+EOF
+    chmod +x "$FAKE_BIN/dnf"
+    export PATH="$FAKE_BIN:/usr/bin:/bin"
+
+    run bash -c 'source "$1/core/package_manager.sh"; package_manager_install DNF nginx' _ "$PROJECT_ROOT"
+    [ "$status" -eq 1 ]
+    [[ $output == *"simulated repository failure"* ]]
+}
+
+@test "package_manager_install rejects unknown package managers and empty packages" {
     local rc=0
     package_manager_install apk pkg || rc=$?
     [ "$rc" -eq 1 ]
@@ -258,31 +292,66 @@ EOF
     [ "$rc" -eq 1 ]
 }
 
-@test "package availability reports available, unavailable and unknown safely" {
+@test "missing package manager executable returns 127 without cross-family fallback" {
+    cat > "$FAKE_BIN/apt-get" <<'EOF'
+#!/usr/bin/env bash
+printf 'apt-get %s\n' "$*" >> "$FAKE_LOG"
+exit 0
+EOF
+    chmod +x "$FAKE_BIN/apt-get"
+    export PATH="$FAKE_BIN:/usr/bin:/bin"
+
+    local rc=0
+    package_manager_install DNF nginx || rc=$?
+    [ "$rc" -eq 127 ]
+    [ ! -s "$FAKE_LOG" ]
+}
+
+@test "package availability reports available, unavailable and unknown for all managers" {
     cat > "$FAKE_BIN/apt-cache" <<'EOF'
 #!/usr/bin/env bash
 printf 'apt-cache %s\n' "$*" >> "$FAKE_LOG"
-exit "${FAKE_AVAIL_RC:-100}"
+if [[ -n ${FAKE_AVAIL_RC:-} ]]; then
+    exit "$FAKE_AVAIL_RC"
+fi
+printf 'E: No packages found\n' >&2
+exit 100
 EOF
     cat > "$FAKE_BIN/dnf" <<'EOF'
 #!/usr/bin/env bash
 printf 'dnf %s\n' "$*" >> "$FAKE_LOG"
-exit "${FAKE_AVAIL_RC:-1}"
+if [[ -n ${FAKE_AVAIL_RC:-} ]]; then
+    exit "$FAKE_AVAIL_RC"
+fi
+printf 'Error: No matching Packages to list\n' >&2
+exit 1
 EOF
     cat > "$FAKE_BIN/yum" <<'EOF'
 #!/usr/bin/env bash
 printf 'yum %s\n' "$*" >> "$FAKE_LOG"
-exit "${FAKE_AVAIL_RC:-1}"
+if [[ -n ${FAKE_AVAIL_RC:-} ]]; then
+    exit "$FAKE_AVAIL_RC"
+fi
+printf 'Error: No matching Packages to list\n' >&2
+exit 1
 EOF
     cat > "$FAKE_BIN/pacman" <<'EOF'
 #!/usr/bin/env bash
 printf 'pacman %s\n' "$*" >> "$FAKE_LOG"
-exit "${FAKE_AVAIL_RC:-1}"
+if [[ -n ${FAKE_AVAIL_RC:-} ]]; then
+    exit "$FAKE_AVAIL_RC"
+fi
+printf "error: package 'testpkg' was not found\n" >&2
+exit 1
 EOF
     cat > "$FAKE_BIN/zypper" <<'EOF'
 #!/usr/bin/env bash
 printf 'zypper %s\n' "$*" >> "$FAKE_LOG"
-exit "${FAKE_AVAIL_RC:-104}"
+if [[ -n ${FAKE_AVAIL_RC:-} ]]; then
+    exit "$FAKE_AVAIL_RC"
+fi
+printf "package 'testpkg' not found\n" >&2
+exit 104
 EOF
     chmod +x "$FAKE_BIN/apt-cache" "$FAKE_BIN/dnf" "$FAKE_BIN/yum" "$FAKE_BIN/pacman" "$FAKE_BIN/zypper"
     export PATH="$FAKE_BIN:/usr/bin:/bin"
@@ -305,12 +374,14 @@ EOF
         [ "$rc" -eq 2 ]
     done
     grep -q '^apt-cache show testpkg$' "$FAKE_LOG"
-    grep -q '^dnf --cacheonly info testpkg$' "$FAKE_LOG"
-    grep -q '^yum -C info testpkg$' "$FAKE_LOG"
+    grep -q '^dnf info testpkg$' "$FAKE_LOG"
+    grep -q '^yum info testpkg$' "$FAKE_LOG"
     grep -q '^pacman -Si testpkg$' "$FAKE_LOG"
-    grep -q '^zypper --non-interactive --no-refresh info testpkg$' "$FAKE_LOG"
+    grep -q '^zypper --non-interactive info testpkg$' "$FAKE_LOG"
 
     rm -f "$FAKE_BIN/apt-cache"
+    local saved_path=$PATH
+    export PATH="$FAKE_BIN"
     rc=0
     package_manager_package_available APT testpkg || rc=$?
     [ "$rc" -eq 2 ]
@@ -320,72 +391,56 @@ EOF
     rc=0
     package_manager_package_available APT "" || rc=$?
     [ "$rc" -eq 2 ]
+    export PATH="$saved_path"
 }
 
-@test "APT install restores existing traps after success" {
-    cat > "$FAKE_BIN/apt-get" <<'EOF'
+@test "package availability distinguishes query failures and stale metadata from unavailable packages" {
+    cat > "$FAKE_BIN/apt-cache" <<'EOF'
 #!/usr/bin/env bash
-printf 'apt-get %s\n' "$*" >> "$FAKE_LOG"
-exit 0
+printf 'E: Could not open file /var/lib/apt/lists/lock\n' >&2
+exit 100
 EOF
-    chmod +x "$FAKE_BIN/apt-get"
-    export RABBITBOOT_POLICY_RC_D="$TEST_ROOT/etc/policy-rc.d"
-    mkdir -p "$TEST_ROOT/etc"
+    cat > "$FAKE_BIN/dnf" <<'EOF'
+#!/usr/bin/env bash
+printf 'Error: Failed to download metadata for repo\n' >&2
+exit 1
+EOF
+    cat > "$FAKE_BIN/yum" <<'EOF'
+#!/usr/bin/env bash
+printf 'Error: Cannot retrieve repository metadata\n' >&2
+exit 1
+EOF
+    cat > "$FAKE_BIN/pacman" <<'EOF'
+#!/usr/bin/env bash
+printf 'error: failed to synchronize all databases\n' >&2
+exit 1
+EOF
+    cat > "$FAKE_BIN/zypper" <<'EOF'
+#!/usr/bin/env bash
+printf 'Problem with the RPM database\n' >&2
+exit 1
+EOF
+    chmod +x "$FAKE_BIN/apt-cache" "$FAKE_BIN/dnf" "$FAKE_BIN/yum" "$FAKE_BIN/pacman" "$FAKE_BIN/zypper"
     export PATH="$FAKE_BIN:/usr/bin:/bin"
-    trap 'printf old-exit >/dev/null' EXIT
-    trap 'printf old-int >/dev/null' INT
-    local before_exit before_int after_exit after_int
-    before_exit=$(trap -p EXIT)
-    before_int=$(trap -p INT)
 
-    local rc=0
-    package_manager_install APT openssh-server || rc=$?
-    [ "$rc" -eq 0 ]
-    after_exit=$(trap -p EXIT)
-    after_int=$(trap -p INT)
-    [ "$after_exit" = "$before_exit" ]
-    [ "$after_int" = "$before_int" ]
-    [ ! -e "$RABBITBOOT_POLICY_RC_D" ]
-    trap - EXIT INT
+    local pm rc
+    for pm in APT DNF YUM Pacman Zypper; do
+        rc=0
+        package_manager_package_available "$pm" testpkg || rc=$?
+        [ "$rc" -eq 2 ]
+    done
 }
 
-@test "APT install removes temporary policy-rc.d when interrupted during installation" {
-    cat > "$FAKE_BIN/apt-get" <<'EOF'
-#!/usr/bin/env bash
-printf 'apt-get %s\n' "$*" >> "$FAKE_LOG"
-kill -TERM "$PPID"
-sleep 1
-exit 143
-EOF
-    chmod +x "$FAKE_BIN/apt-get"
-    export RABBITBOOT_POLICY_RC_D="$TEST_ROOT/etc/policy-rc.d"
-    mkdir -p "$TEST_ROOT/etc"
-    export PATH="$FAKE_BIN:/usr/bin:/bin"
-    local before
-    before=$(trap -p EXIT)
-
-    run bash -c 'source "$1/core/package_manager.sh"; package_manager_install APT openssh-server' _ "$PROJECT_ROOT"
-    [ "$status" -eq 143 ]
-    grep -q '^apt-get install -y openssh-server$' "$FAKE_LOG"
-    [ ! -e "$RABBITBOOT_POLICY_RC_D" ]
-    # The child shell restores its inherited EXIT trap only in its own process.
-    [ "$(trap -p EXIT)" = "$before" ]
+@test "availability checks use live configured-repository metadata without cache-only flags" {
+    ! grep -qE 'apt-cache .*--no|dnf[[:space:]].*--cacheonly|yum[[:space:]]+-C|pacman[[:space:]]+-Sy|zypper[[:space:]].*--no-refresh' "$PROJECT_ROOT/core/package_manager.sh"
+    grep -q 'dnf info "\$package"' "$PROJECT_ROOT/core/package_manager.sh"
+    grep -q 'yum info "\$package"' "$PROJECT_ROOT/core/package_manager.sh"
+    grep -q 'pacman -Si "\$package"' "$PROJECT_ROOT/core/package_manager.sh"
+    grep -q 'zypper --non-interactive info "\$package"' "$PROJECT_ROOT/core/package_manager.sh"
 }
 
-@test "APT install fails closed when temporary policy location is not creatable" {
-    cat > "$FAKE_BIN/apt-get" <<'EOF'
-#!/usr/bin/env bash
-printf 'apt-get %s\n' "$*" >> "$FAKE_LOG"
-exit 0
-EOF
-    chmod +x "$FAKE_BIN/apt-get"
-    export RABBITBOOT_POLICY_RC_D="$TEST_ROOT/missing-dir/policy-rc.d"
-    export PATH="$FAKE_BIN:/usr/bin:/bin"
-
-    local rc=0
-    package_manager_install APT nginx || rc=$?
-    [ "$rc" -eq 3 ]
-    [ "$PACKAGE_MANAGER_SERVICE_SUPPRESSION" = "unavailable" ]
-    [ ! -e "$RABBITBOOT_POLICY_RC_D" ]
-    [ ! -e "$FAKE_LOG" ] || [ ! -s "$FAKE_LOG" ]
+@test "package manager helpers contain no service suppression or upgrade logic" {
+    ! grep -qE 'policy-rc|RABBITBOOT_POLICY|SERVICE_SUPPRESSION|suppression' "$PROJECT_ROOT/core/package_manager.sh"
+    ! grep -qE 'apt-get (upgrade|dist-upgrade|full-upgrade|update)|dnf (upgrade|update)|yum (update|upgrade)|zypper (refresh|update|upgrade)|pacman[[:space:]]+-Sy|add-apt-repository|apt-key' "$PROJECT_ROOT/core/package_manager.sh"
+    ! grep -q '|| true' "$PROJECT_ROOT/core/package_manager.sh"
 }

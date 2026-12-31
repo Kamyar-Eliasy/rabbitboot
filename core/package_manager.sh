@@ -1,16 +1,13 @@
 #!/usr/bin/env bash
 # package_manager.sh - Shared package manager helpers for RabbitBoot modules.
 # shellcheck disable=SC2034 # Shared state is read by modules after helper calls.
-# Package-manager-specific command selection, state queries and installation
-# commands live here so modules do not duplicate package manager logic.
+# Package-manager-specific command selection, state queries, availability checks
+# and installation commands live here so modules do not duplicate package manager logic.
 
 [[ -n ${_RABBITBOOT_PACKAGE_MANAGER_LOADED:-} ]] && return 0
 _RABBITBOOT_PACKAGE_MANAGER_LOADED=1
 
 PACKAGE_MANAGER_PACKAGE_STATE=""
-PACKAGE_MANAGER_SERVICE_SUPPRESSION=""
-PACKAGE_MANAGER_POLICY_RC_D_CREATED=""
-PACKAGE_MANAGER_POLICY_RC_D_INODE=""
 
 package_manager_supported() {
     case ${1:-} in
@@ -101,178 +98,142 @@ package_manager_query_state() {
     [[ -n $PACKAGE_MANAGER_PACKAGE_STATE ]]
 }
 
+# Return 0 when captured package-manager output indicates that a package is
+# simply absent from the configured repositories (as opposed to a query error).
+_pm_availability_output_indicates_missing() {
+    local pm=${1:-} output=${2:-}
+    [[ -n $output ]] || return 1
+    case $pm in
+        APT)
+            printf '%s' "$output" | grep -Eiq 'no packages found|unable to locate package'
+            ;;
+        DNF)
+            printf '%s' "$output" | grep -Eiq 'no matching packages|no match for argument|no package .* available|nothing to do'
+            ;;
+        YUM)
+            printf '%s' "$output" | grep -Eiq 'no matching packages|no match for argument|no package .* available|nothing to do'
+            ;;
+        Pacman)
+            printf '%s' "$output" | grep -Eiq "package .* was not found|target not found|package .* not found"
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
 # Check whether a package is available from the currently configured repositories.
-# Returns 0 if available, 1 if unavailable, 2 if availability could not be checked.
+# Uses each package manager's normal metadata query so configured repositories are
+# respected; RabbitBoot never adds repositories or imports keys. The query uses live
+# package-manager metadata behavior (not forced offline/cache-only modes), and a
+# query failure is distinguished from a confident "package unavailable" result.
+#
+# Returns 0 if available, 1 if unavailable according to package metadata,
+# and 2 if availability could not be verified (query failure, missing command,
+# stale/unusable metadata, repository or lock problem). Modules treat 1 and 2 as
+# advisory and still attempt installation because the package manager may resolve
+# the package during the real transaction.
 package_manager_package_available() {
-    local pm=${1:-} package=${2:-} rc=0
+    local pm=${1:-} package=${2:-} rc=0 output=""
     [[ -n $package ]] || return 2
 
     case $pm in
         APT)
             command -v apt-cache >/dev/null 2>&1 || return 2
-            apt-cache show "$package" >/dev/null 2>&1 || rc=$?
+            output=$(apt-cache show "$package" 2>&1) || rc=$?
+            if (( rc == 0 )); then
+                return 0
+            fi
+            if (( rc == 100 )) && { [[ -z $output ]] || _pm_availability_output_indicates_missing APT "$output"; }; then
+                return 1
+            fi
+            return 2
             ;;
         DNF)
             command -v dnf >/dev/null 2>&1 || return 2
-            dnf --cacheonly info "$package" >/dev/null 2>&1 || rc=$?
+            output=$(dnf info "$package" 2>&1) || rc=$?
+            if (( rc == 0 )); then
+                return 0
+            fi
+            if (( rc == 1 )) && _pm_availability_output_indicates_missing DNF "$output"; then
+                return 1
+            fi
+            return 2
             ;;
         YUM)
             command -v yum >/dev/null 2>&1 || return 2
-            yum -C info "$package" >/dev/null 2>&1 || rc=$?
+            output=$(yum info "$package" 2>&1) || rc=$?
+            if (( rc == 0 )); then
+                return 0
+            fi
+            if (( rc == 1 )) && _pm_availability_output_indicates_missing YUM "$output"; then
+                return 1
+            fi
+            return 2
             ;;
         Pacman)
             command -v pacman >/dev/null 2>&1 || return 2
-            pacman -Si "$package" >/dev/null 2>&1 || rc=$?
+            output=$(pacman -Si "$package" 2>&1) || rc=$?
+            if (( rc == 0 )); then
+                return 0
+            fi
+            if (( rc == 1 )) && _pm_availability_output_indicates_missing Pacman "$output"; then
+                return 1
+            fi
+            return 2
             ;;
         Zypper)
             command -v zypper >/dev/null 2>&1 || return 2
-            zypper --non-interactive --no-refresh info "$package" >/dev/null 2>&1 || rc=$?
+            output=$(zypper --non-interactive info "$package" 2>&1) || rc=$?
+            if (( rc == 0 )); then
+                return 0
+            fi
+            if (( rc == 104 )); then
+                return 1
+            fi
+            return 2
             ;;
         *)
             return 2
             ;;
     esac
-
-    if (( rc == 0 )); then
-        return 0
-    fi
-    if (( rc == 1 || rc == 100 || rc == 104 )); then
-        return 1
-    fi
-    return 2
-}
-
-# Create a temporary policy-rc.d that prevents maintainer scripts from starting
-# services. Never overwrites an existing administrator-defined policy.
-# Returns 0 if created, 2 if the policy already exists, 1 on error.
-_pm_create_policy_rc_d() {
-    local target=$1 dir tmp
-    dir=${target%/*}
-    [[ -n $dir ]] || dir=/
-    [[ -d $dir && ! -L $dir ]] || return 1
-
-    tmp=$(umask 022; mktemp "${dir}/.rabbitboot-policy-rc.XXXXXX") || return 1
-    if ! {
-        printf '#!/bin/sh\n'
-        printf '# Temporary RabbitBoot service-start suppression policy.\n'
-        printf 'exit 101\n'
-    } > "$tmp"; then
-        rm -f -- "$tmp"
-        return 1
-    fi
-    if ! chmod 755 -- "$tmp"; then
-        rm -f -- "$tmp"
-        return 1
-    fi
-
-    if ! ln -- "$tmp" "$target" 2>/dev/null; then
-        rm -f -- "$tmp"
-        if [[ -e $target || -L $target ]]; then
-            return 2
-        fi
-        return 1
-    fi
-    rm -f -- "$tmp"
-    return 0
-}
-
-_pm_cleanup_created_policy() {
-    local path=${PACKAGE_MANAGER_POLICY_RC_D_CREATED:-}
-    if [[ -n $path ]]; then
-        local current_inode=""
-        current_inode=$(stat -c '%d:%i' -- "$path" 2>/dev/null || true)
-        if [[ -n $current_inode && $current_inode == "${PACKAGE_MANAGER_POLICY_RC_D_INODE:-}" && -f $path && ! -L $path ]]; then
-            rm -f -- "$path"
-        fi
-        PACKAGE_MANAGER_POLICY_RC_D_CREATED=""
-        PACKAGE_MANAGER_POLICY_RC_D_INODE=""
-    fi
-}
-
-_pm_restore_trap() {
-    local signal=$1 spec=$2
-    if [[ -n $spec ]]; then
-        eval "$spec"
-    else
-        trap - "$signal"
-    fi
 }
 
 # Install a package using the detected package manager.
-# Before installing, establish a narrowly scoped temporary service-start
-# suppression. On APT this is a temporary policy-rc.d that exits 101. An
-# existing policy-rc.d is never modified: installation is blocked instead.
-# Other package managers have no safe temporary suppression mechanism here, so
-# installation is blocked as well rather than risking service auto-start.
-# The temporary policy and trap state are always restored before returning or
-# exiting. Returns 3 when installation was blocked for service suppression.
+# Normal package-manager and package-maintainer behavior is allowed, including
+# service startup or enablement performed by distribution packages.
+# Returns 0 on success, 1 for invalid input/unknown package manager, 127 when the
+# package manager executable is unavailable, or the package manager's exit code.
 package_manager_install() {
-    local pm=${1:-} package=${2:-}
+    local pm=${1:-} package=${2:-} cmd="" rc=0
     [[ -n $package ]] || return 1
-    PACKAGE_MANAGER_SERVICE_SUPPRESSION=""
-    PACKAGE_MANAGER_POLICY_RC_D_CREATED=""
-    PACKAGE_MANAGER_POLICY_RC_D_INODE=""
 
-    local policy_path=${RABBITBOOT_POLICY_RC_D:-/usr/sbin/policy-rc.d}
+    cmd=$(package_manager_install_command "$pm") || return 1
+    if ! command -v "$cmd" >/dev/null 2>&1; then
+        printf 'package_manager_install: package manager command not found: %s\n' "$cmd" >&2
+        return 127
+    fi
+
     case $pm in
         APT)
-            if [[ -e $policy_path || -L $policy_path ]]; then
-                PACKAGE_MANAGER_SERVICE_SUPPRESSION="existing-policy-rc.d"
-                return 3
-            fi
-            if [[ -z ${RABBITBOOT_POLICY_RC_D:-} && $EUID -ne 0 ]]; then
-                PACKAGE_MANAGER_SERVICE_SUPPRESSION="unavailable"
-                return 3
-            fi
-            local create_rc=0
-            _pm_create_policy_rc_d "$policy_path" || create_rc=$?
-            if (( create_rc == 0 )); then
-                PACKAGE_MANAGER_SERVICE_SUPPRESSION="temporary-policy-rc.d"
-            elif (( create_rc == 2 )); then
-                PACKAGE_MANAGER_SERVICE_SUPPRESSION="existing-policy-rc.d"
-                return 3
-            else
-                PACKAGE_MANAGER_SERVICE_SUPPRESSION="unavailable"
-                return 3
-            fi
+            DEBIAN_FRONTEND=noninteractive apt-get install -y "$package" || rc=$?
             ;;
-        DNF|YUM|Pacman|Zypper)
-            PACKAGE_MANAGER_SERVICE_SUPPRESSION="unsupported"
-            return 3
+        DNF)
+            dnf install -y "$package" || rc=$?
+            ;;
+        YUM)
+            yum install -y "$package" || rc=$?
+            ;;
+        Pacman)
+            pacman --noconfirm -S "$package" || rc=$?
+            ;;
+        Zypper)
+            zypper --non-interactive install "$package" || rc=$?
             ;;
         *)
             return 1
             ;;
     esac
 
-    local old_int="" old_term="" old_hup="" old_exit=""
-    PACKAGE_MANAGER_POLICY_RC_D_CREATED=$policy_path
-    PACKAGE_MANAGER_POLICY_RC_D_INODE=$(stat -c '%d:%i' -- "$policy_path" 2>/dev/null || true)
-    if [[ -z $PACKAGE_MANAGER_POLICY_RC_D_INODE ]]; then
-        _pm_cleanup_created_policy
-        PACKAGE_MANAGER_SERVICE_SUPPRESSION="unavailable"
-        return 3
-    fi
-    old_int=$(trap -p INT)
-    old_term=$(trap -p TERM)
-    old_hup=$(trap -p HUP)
-    old_exit=$(trap -p EXIT)
-    trap '_pm_cleanup_created_policy' EXIT
-    trap '_pm_cleanup_created_policy; _pm_restore_trap INT "$old_int"; _pm_restore_trap TERM "$old_term"; _pm_restore_trap HUP "$old_hup"; _pm_restore_trap EXIT "$old_exit"; exit 130' INT
-    trap '_pm_cleanup_created_policy; _pm_restore_trap INT "$old_int"; _pm_restore_trap TERM "$old_term"; _pm_restore_trap HUP "$old_hup"; _pm_restore_trap EXIT "$old_exit"; exit 143' TERM
-    trap '_pm_cleanup_created_policy; _pm_restore_trap INT "$old_int"; _pm_restore_trap TERM "$old_term"; _pm_restore_trap HUP "$old_hup"; _pm_restore_trap EXIT "$old_exit"; exit 129' HUP
-
-    local rc=0
-    case $pm in
-        APT)
-            DEBIAN_FRONTEND=noninteractive apt-get install -y "$package" || rc=$?
-            ;;
-    esac
-
-    _pm_cleanup_created_policy
-    _pm_restore_trap INT "$old_int"
-    _pm_restore_trap TERM "$old_term"
-    _pm_restore_trap HUP "$old_hup"
-    _pm_restore_trap EXIT "$old_exit"
     return "$rc"
 }

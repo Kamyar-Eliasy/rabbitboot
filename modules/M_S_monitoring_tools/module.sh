@@ -16,13 +16,17 @@ PM=""
 PM_CMD=""
 QUERY_CMD=""
 COMPONENTS=("htop" "iotop" "ncdu" "lsof")
-COMP_EXPECTED=()
+COMP_EXPECTED=("htop" "iotop iotop-c" "ncdu" "lsof")
 PACKAGE_CANDIDATES=()
 SELECTED_PACKAGES=()
 MISSING_COMPONENTS=()
 MISSING_PACKAGES=()
+INSTALLED_COMPONENTS=()
+UNAVAILABLE_PACKAGES=()
+UNVERIFIED_PACKAGES=()
 
 mon_info() { printf 'M_S_monitoring_tools: %s\n' "$*"; }
+mon_warn() { printf 'M_S_monitoring_tools: WARNING: %s\n' "$*" >&2; }
 mon_error() { printf 'M_S_monitoring_tools: ERROR: %s\n' "$*" >&2; }
 
 report_result() {
@@ -120,7 +124,6 @@ resolve_package_candidates() {
             PACKAGE_CANDIDATES=("htop" "iotop-c iotop" "ncdu" "lsof")
             ;;
     esac
-    COMP_EXPECTED=("htop" "iotop iotop-c" "ncdu" "lsof")
     if (( ${#PACKAGE_CANDIDATES[@]} != ${#COMPONENTS[@]} )); then
         mon_error "Internal package mapping error for ${PM}."
         return 1
@@ -148,22 +151,6 @@ verify_all_components() {
     done
 }
 
-report_install_blocked() {
-    case ${PACKAGE_MANAGER_SERVICE_SUPPRESSION:-} in
-        existing-policy-rc.d)
-            mon_error "Service auto-start suppression unavailable: an existing policy-rc.d was not modified; installation aborted."
-            ;;
-        unsupported)
-            mon_error "Service auto-start suppression is not supported safely for ${PM}; installation aborted."
-            ;;
-        *)
-            mon_error "Unable to establish temporary service auto-start suppression; installation aborted."
-            ;;
-    esac
-    report_result failed "" "Service auto-start suppression unavailable."
-    return 1
-}
-
 add_missing_package() {
     local selected=$1 existing=""
     local p
@@ -178,12 +165,70 @@ add_missing_package() {
     fi
 }
 
+list_join() {
+    local out="" item
+    for item in "$@"; do
+        if [[ -n $out ]]; then
+            out+=", "
+        fi
+        out+=$item
+    done
+    if [[ -z $out ]]; then
+        out="none"
+    fi
+    printf '%s' "$out"
+}
+
+report_install_failure() {
+    local pkg=$1 rc=$2
+    local i item j
+    local -a failed=() pending=()
+    for (( i = 0; i < ${#COMPONENTS[@]}; i++ )); do
+        if [[ ${SELECTED_PACKAGES[i]:-} == "$pkg" ]]; then
+            failed+=("${COMPONENTS[i]}")
+        fi
+    done
+    for item in "${MISSING_COMPONENTS[@]}"; do
+        local is_failed=0 is_installed=0
+        for j in "${failed[@]}"; do
+            [[ $j == "$item" ]] && is_failed=1
+        done
+        for j in "${INSTALLED_COMPONENTS[@]}"; do
+            [[ $j == "$item" ]] && is_installed=1
+        done
+        if (( ! is_failed && ! is_installed )); then
+            pending+=("$item")
+        fi
+    done
+    local installed_text failed_text pending_text
+    installed_text=$(list_join "${INSTALLED_COMPONENTS[@]}")
+    failed_text=$(list_join "${failed[@]}")
+    pending_text=$(list_join "${pending[@]}")
+
+    local unavailable_hint=0 p
+    for p in "${UNAVAILABLE_PACKAGES[@]}"; do
+        if [[ $p == "$pkg" ]]; then
+            unavailable_hint=1
+        fi
+    done
+
+    if (( unavailable_hint )); then
+        mon_error "Package installation failed for ${pkg} (${PM} exit code ${rc}); package metadata reported it unavailable. Installed components: ${installed_text}; failed: ${failed_text}; not installed: ${pending_text}."
+        report_result failed "" "Required package unavailable or package installation failed. Package: ${pkg}; installed components: ${installed_text}; failed components: ${failed_text}; not installed components: ${pending_text}."
+    else
+        mon_error "Package installation failed for ${pkg} (${PM} exit code ${rc}). Installed components: ${installed_text}; failed: ${failed_text}; not installed: ${pending_text}."
+        report_result failed "" "Package installation failed. Package: ${pkg}; installed components: ${installed_text}; failed components: ${failed_text}; not installed components: ${pending_text}."
+    fi
+}
+
 resolve_components() {
     SELECTED_PACKAGES=()
     MISSING_COMPONENTS=()
     MISSING_PACKAGES=()
-    local i candidate found selected avail_rc
-    local any_unavailable=0 any_unverifiable=0
+    INSTALLED_COMPONENTS=()
+    UNAVAILABLE_PACKAGES=()
+    UNVERIFIED_PACKAGES=()
+    local i candidate found selected avail_rc first_unverified
     for (( i = 0; i < ${#COMPONENTS[@]}; i++ )); do
         local -a candidates=()
         read -r -a candidates <<< "${PACKAGE_CANDIDATES[i]}"
@@ -197,6 +242,7 @@ resolve_components() {
             if [[ $PACKAGE_MANAGER_PACKAGE_STATE == installed ]]; then
                 SELECTED_PACKAGES[i]=$candidate
                 found=1
+                INSTALLED_COMPONENTS+=("${COMPONENTS[i]}")
                 mon_info "${COMPONENTS[i]} is already installed (package: ${candidate})."
                 break
             fi
@@ -206,8 +252,7 @@ resolve_components() {
         fi
 
         selected=""
-        local unavailable=""
-        local unverifiable=""
+        local unavailable="" unverifiable="" first_unverified=""
         for candidate in "${candidates[@]}"; do
             avail_rc=0
             package_manager_package_available "$PM" "$candidate" || avail_rc=$?
@@ -218,30 +263,45 @@ resolve_components() {
                 unavailable+=" ${candidate}"
             else
                 unverifiable+=" ${candidate}"
+                if [[ -z $first_unverified ]]; then
+                    first_unverified=$candidate
+                fi
             fi
         done
         if [[ -z $selected ]]; then
-            if [[ -n $unavailable ]]; then
-                mon_error "Required package unavailable for ${COMPONENTS[i]}:${unavailable}."
-                any_unavailable=1
-            fi
+            local existing=""
+            local p
             if [[ -n $unverifiable ]]; then
-                mon_error "Unable to verify package availability for ${COMPONENTS[i]}:${unverifiable}."
-                any_unverifiable=1
+                selected=$first_unverified
+                for p in "${UNVERIFIED_PACKAGES[@]}"; do
+                    if [[ $p == "$selected" ]]; then
+                        existing=1
+                        break
+                    fi
+                done
+                if [[ -z $existing ]]; then
+                    UNVERIFIED_PACKAGES+=("$selected")
+                fi
+                mon_warn "Unable to verify package availability for ${COMPONENTS[i]} (${PM}:${unverifiable}); attempting installation and verifying the result."
+            else
+                selected=${candidates[0]}
+                for p in "${UNAVAILABLE_PACKAGES[@]}"; do
+                    if [[ $p == "$selected" ]]; then
+                        existing=1
+                        break
+                    fi
+                done
+                if [[ -z $existing ]]; then
+                    UNAVAILABLE_PACKAGES+=("$selected")
+                fi
+                mon_warn "Package metadata reports ${COMPONENTS[i]} unavailable (${PM}:${unavailable}); metadata may be stale, so attempting installation because the package manager may resolve it during the installation transaction."
             fi
-            continue
         fi
         SELECTED_PACKAGES[i]=$selected
         MISSING_COMPONENTS+=("${COMPONENTS[i]}")
         add_missing_package "$selected"
     done
 
-    if (( any_unverifiable )); then
-        return 3
-    fi
-    if (( any_unavailable )); then
-        return 4
-    fi
     return 0
 }
 
@@ -275,12 +335,6 @@ main() {
     if (( resolve_rc == 2 )); then
         report_result failed "" "Package state could not be verified."
         return 1
-    elif (( resolve_rc == 3 )); then
-        report_result failed "" "Package availability could not be verified."
-        return 1
-    elif (( resolve_rc == 4 )); then
-        report_result failed "" "Required package unavailable."
-        return 1
     elif (( resolve_rc != 0 )); then
         report_result failed "" "Component resolution failed."
         return 1
@@ -298,20 +352,20 @@ main() {
         return 0
     fi
 
-    local pkg rc
+    local pkg rc i
     for pkg in "${MISSING_PACKAGES[@]}"; do
         mon_info "Installing package: ${pkg}"
         rc=0
         package_manager_install "$PM" "$pkg" || rc=$?
-        if (( rc == 3 )); then
-            report_install_blocked
-            return 1
-        fi
         if (( rc != 0 )); then
-            mon_error "Package installation failed for ${pkg} (${PM} exit code ${rc})."
-            report_result failed "" "Package installation failed."
+            report_install_failure "$pkg" "$rc"
             return 1
         fi
+        for (( i = 0; i < ${#COMPONENTS[@]}; i++ )); do
+            if [[ ${SELECTED_PACKAGES[i]} == "$pkg" ]]; then
+                INSTALLED_COMPONENTS+=("${COMPONENTS[i]}")
+            fi
+        done
     done
 
     mon_info "Package installation commands completed; verifying all components..."

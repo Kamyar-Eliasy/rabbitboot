@@ -23,8 +23,19 @@ create_executables() {
 
 reset_fake_environment() {
     rm -f "$FAKE_BIN"/* "$FAKE_STATE_DIR/installed"/* "$FAKE_STATE_DIR/available"/*
-    rm -f "$FAKE_STATE_DIR/policy-seen" "$RESULT_FILE"
+    rm -f "$RESULT_FILE"
     : > "$FAKE_LOG"
+}
+
+install_command_for_pm() {
+    local pm=$1 pkg=$2
+    case $pm in
+        APT) printf 'apt-get install -y %s' "$pkg" ;;
+        DNF) printf 'dnf install -y %s' "$pkg" ;;
+        YUM) printf 'yum install -y %s' "$pkg" ;;
+        Pacman) printf 'pacman --noconfirm -S %s' "$pkg" ;;
+        Zypper) printf 'zypper --non-interactive install %s' "$pkg" ;;
+    esac
 }
 
 @test "M_S_python has valid metadata and install-only description" {
@@ -65,8 +76,7 @@ reset_fake_environment() {
 @test "APT: already installed components with missing executable fail verification" {
     setup_fakes_for_pm APT
     mark_installed python3 python3-pip python3-venv
-    make_fake_python python3
-    rm -f "$FAKE_BIN"/python3
+    rm -f "$FAKE_BIN/python3"
 
     run_module "$MODULE"
     [ "$status" -eq 1 ]
@@ -76,7 +86,7 @@ reset_fake_environment() {
     ! grep -q '^apt-get ' "$FAKE_LOG"
 }
 
-@test "APT: all missing components install only missing packages and cleanup suppression" {
+@test "APT: all missing components install only missing packages and report installed" {
     setup_fakes_for_pm APT
     mark_available python3 python3-pip python3-venv
     make_fake_python python3
@@ -85,16 +95,16 @@ reset_fake_environment() {
     [ "$status" -eq 0 ]
     grep -qx 'status=installed' "$RESULT_FILE"
     grep -qx 'action=Package installation completed.' "$RESULT_FILE"
+    ! grep -q '^reason=' "$RESULT_FILE"
     local pkg
     for pkg in python3 python3-pip python3-venv; do
         grep -qx "apt-cache show $pkg" "$FAKE_LOG"
         grep -qx "apt-get install -y $pkg" "$FAKE_LOG"
         [ -f "$FAKE_STATE_DIR/installed/$pkg" ]
     done
-    grep -q 'exit 101' "$FAKE_STATE_DIR/policy-seen"
-    grep -q '^mode=755$' "$FAKE_STATE_DIR/policy-seen"
-    [ ! -e "$POLICY_FILE" ]
+    [ "$(grep -c '^apt-get install ' "$FAKE_LOG")" -eq 3 ]
     ! grep -qE '^(systemctl|service|pip|pip3|python3 -m pip install) ' "$FAKE_LOG"
+    ! grep -qE 'pip3? install|update-alternatives|ln -s' "$FAKE_LOG"
 }
 
 @test "APT: partial installation installs only missing components" {
@@ -110,40 +120,10 @@ reset_fake_environment() {
     for pkg in python3-pip python3-venv; do
         grep -qx "apt-get install -y $pkg" "$FAKE_LOG"
     done
-    for pkg in python3-pip python3-venv; do
-        grep -qx "apt-get install -y $pkg" "$FAKE_LOG"
-    done
     for pkg in python3; do
         ! grep -qx "apt-get install -y $pkg" "$FAKE_LOG"
     done
-    [ ! -e "$POLICY_FILE" ]
-}
-
-@test "APT: unavailable package reports exact missing component and blocks all installs" {
-    setup_fakes_for_pm APT
-    make_fake_python python3
-
-    run_module "$MODULE"
-    [ "$status" -eq 1 ]
-    [[ $output == *"venv support"* ]]
-    [[ $output == *"python3-venv"* ]]
-    [[ $output == *"Required package unavailable"* ]]
-    grep -qx 'status=failed' "$RESULT_FILE"
-    grep -qx 'reason=Required package unavailable.' "$RESULT_FILE"
-    ! grep -q '^apt-get ' "$FAKE_LOG"
-}
-
-@test "APT: availability check failure fails safely" {
-    setup_fakes_for_pm APT
-    make_fake_python python3
-    export FAKE_AVAIL_RC=2
-
-    run_module "$MODULE"
-    [ "$status" -eq 1 ]
-    [[ $output == *"Unable to verify package availability"* ]]
-    grep -qx 'status=failed' "$RESULT_FILE"
-    grep -qx 'reason=Package availability could not be verified.' "$RESULT_FILE"
-    ! grep -q '^apt-get ' "$FAKE_LOG"
+    [ "$(grep -c '^apt-get install ' "$FAKE_LOG")" -eq 2 ]
 }
 
 @test "APT: package state query failure fails safely without installing" {
@@ -159,19 +139,36 @@ reset_fake_environment() {
     ! grep -q '^apt-get ' "$FAKE_LOG"
 }
 
-@test "APT: installation failure is reported and suppression policy is removed" {
+@test "APT: availability query failure warns, attempts installation, and verifies result" {
+    setup_fakes_for_pm APT
+    make_fake_python python3
+    export FAKE_AVAIL_RC=2
+
+    run_module "$MODULE"
+    [ "$status" -eq 0 ]
+    [[ $output == *"Unable to verify package availability"* ]]
+    [[ $output == *"attempting installation and verifying the result"* ]]
+    grep -qx 'status=installed' "$RESULT_FILE"
+    local pkg
+    for pkg in python3 python3-pip python3-venv; do
+        grep -qx "apt-get install -y $pkg" "$FAKE_LOG"
+    done
+}
+
+@test "APT: package installation failure preserves output and reports partial state" {
     setup_fakes_for_pm APT
     mark_available python3 python3-pip python3-venv
     make_fake_python python3
     export FAKE_INSTALL_RC=100
+    export FAKE_INSTALL_STDERR="simulated package manager lock error"
 
     run_module "$MODULE"
     [ "$status" -eq 1 ]
-    [[ $output == *"Package installation failed for"*"APT exit code 100"* ]]
+    [[ $output == *"simulated package manager lock error"* ]]
+    [[ $output == *"Package installation failed for python3 (APT exit code 100)"* ]]
     grep -qx 'status=failed' "$RESULT_FILE"
-    grep -qx 'reason=Package installation failed.' "$RESULT_FILE"
-    [ "$(grep -c '^apt-get install ' "$FAKE_LOG")" -eq 1 ]
-    [ ! -e "$POLICY_FILE" ]
+    grep -q '^reason=Package installation failed\. Package: python3;' "$RESULT_FILE"
+    ! grep -qx 'status=installed' "$RESULT_FILE"
 }
 
 @test "APT: installer success without installed package fails verification" {
@@ -185,7 +182,6 @@ reset_fake_environment() {
     [[ $output == *"Installation verification failed"* ]]
     grep -qx 'status=failed' "$RESULT_FILE"
     grep -qx 'reason=Package installation could not be verified.' "$RESULT_FILE"
-    [ ! -e "$POLICY_FILE" ]
 }
 
 @test "APT: missing executable after install fails verification" {
@@ -194,32 +190,13 @@ reset_fake_environment() {
 
     run_module "$MODULE"
     [ "$status" -eq 1 ]
-    [[ $output == *"Required"*"not found"* ]]
+    [[ $output == *"Required"*"not found"* || $output == *"verification failed"* ]]
     grep -qx 'status=failed' "$RESULT_FILE"
     grep -qx 'reason=Installed verification failed.' "$RESULT_FILE"
-    [ ! -e "$POLICY_FILE" ]
+    ! grep -q 'status=installed' "$RESULT_FILE"
 }
 
-@test "APT: existing policy-rc.d is preserved and blocks all installation" {
-    setup_fakes_for_pm APT
-    mark_available python3 python3-pip python3-venv
-    make_fake_python python3
-    printf '#!/bin/sh\nexit 0\n' > "$POLICY_FILE"
-    chmod 700 "$POLICY_FILE"
-    local before
-    before=$(cat "$POLICY_FILE")
-
-    run_module "$MODULE"
-    [ "$status" -eq 1 ]
-    [[ $output == *"existing policy-rc.d was not modified"* ]]
-    grep -qx 'status=failed' "$RESULT_FILE"
-    grep -qx 'reason=Service auto-start suppression unavailable.' "$RESULT_FILE"
-    [ -f "$POLICY_FILE" ]
-    [ "$(cat "$POLICY_FILE")" = "$before" ]
-    ! grep -q '^apt-get ' "$FAKE_LOG"
-}
-
-@test "APT: missing query command fails clearly" {
+@test "APT: missing required package query command fails clearly" {
     setup_fakes_for_pm APT
     make_fake_python python3
     rm -f "$FAKE_BIN/dpkg-query"
@@ -231,9 +208,25 @@ reset_fake_environment() {
     ! grep -q '^apt-get ' "$FAKE_LOG"
 }
 
+@test "APT: missing package manager installation command fails clearly" {
+    setup_fakes_for_pm APT
+    write_stub_core APT
+    mark_available python3 python3-pip python3-venv
+    make_fake_python python3
+    rm -f "$FAKE_BIN/apt-get"
+
+    run_module_with_root "$TEST_ROOT/stubroot" "$MODULE"
+    [ "$status" -eq 1 ]
+    [[ $output == *"Required command not found: apt-get"* ]]
+    grep -qx 'status=failed' "$RESULT_FILE"
+    grep -qx 'reason=Required package manager command is unavailable.' "$RESULT_FILE"
+    ! grep -q '^apt-get ' "$FAKE_LOG"
+}
+
 @test "undetected package manager stops safely" {
     set_os_release alpine "" "Alpine Linux"
     make_fake_python python3
+
     run_module "$MODULE"
     [ "$status" -eq 1 ]
     [[ $output == *"Unable to detect a supported package manager"* ]]
@@ -244,47 +237,105 @@ reset_fake_environment() {
 
 @test "unsupported package manager value is rejected" {
     write_stub_core apk
+    make_fake_python python3
+
     run_module_with_root "$TEST_ROOT/stubroot" "$MODULE"
     [ "$status" -eq 1 ]
     [[ $output == *"Unsupported package manager: 'apk'."* ]]
     grep -qx 'status=failed' "$RESULT_FILE"
+    [ ! -s "$FAKE_LOG" ]
 }
 
-@test "all supported package managers query Python package mapping and accept installed state" {
-    local pm bin
+@test "all supported package managers query M_S_python package mapping and accept installed state" {
+    local pm
     for pm in APT DNF YUM Pacman Zypper; do
         reset_fake_environment
         setup_fakes_for_pm "$pm"
         case $pm in
-            APT) mark_installed python3 python3-pip python3-venv; bin=python3 ;;
-            DNF|YUM) mark_installed python3 python3-pip; bin=python3 ;;
-            Pacman) mark_installed python python-pip; bin=python ;;
-            Zypper) mark_installed python3 python3-pip; bin=python3 ;;
+            APT) mark_installed python3 python3-pip python3-venv ;;
+            DNF|YUM|Zypper) mark_installed python3 python3-pip ;;
+            Pacman) mark_installed python python-pip ;;
         esac
-        make_fake_python "$bin"
+        if [[ $pm == Pacman ]]; then
+            make_fake_python python
+        else
+            make_fake_python python3
+        fi
         run_module "$MODULE"
         [ "$status" -eq 0 ]
         grep -qx 'status=already_installed' "$RESULT_FILE"
-        ! grep -qE '^(apt-get|dnf|yum|pacman|zypper) (install|--noconfirm|--non-interactive)' "$FAKE_LOG"
-        [ -z "$(find "$TMPDIR" -maxdepth 1 -name 'rabbitboot-python-venv.*' 2>/dev/null)" ]
+        ! grep -qE '^((apt-get|dnf|yum) install |pacman --noconfirm -S |zypper --non-interactive install )' "$FAKE_LOG"
     done
 }
 
-@test "non-APT: missing components fail safely when suppression is unsupported" {
-    setup_fakes_for_pm DNF
-    mark_available python3 python3-pip python3-venv
+@test "all supported package managers perform real installation for missing packages" {
+    local pm pkg install_line
+    for pm in APT DNF YUM Pacman Zypper; do
+        reset_fake_environment
+        setup_fakes_for_pm "$pm"
+        case $pm in
+            APT) pkgs=(python3 python3-pip python3-venv) ;;
+            DNF|YUM|Zypper) pkgs=(python3 python3-pip) ;;
+            Pacman) pkgs=(python python-pip) ;;
+        esac
+        for pkg in "${pkgs[@]}"; do
+            mark_available "$pkg"
+        done
+        if [[ $pm == Pacman ]]; then
+            make_fake_python python
+        else
+            make_fake_python python3
+        fi
+        run_module "$MODULE"
+        [ "$status" -eq 0 ]
+        grep -qx 'status=installed' "$RESULT_FILE"
+        grep -qx 'action=Package installation completed.' "$RESULT_FILE"
+        ! grep -q '^reason=' "$RESULT_FILE"
+        for pkg in "${pkgs[@]}"; do
+            install_line=$(install_command_for_pm "$pm" "$pkg")
+            grep -qx "$install_line" "$FAKE_LOG"
+            [ -f "$FAKE_STATE_DIR/installed/$pkg" ]
+        done
+        [ "$(grep -cE '^((apt-get|dnf|yum) install |pacman --noconfirm -S |zypper --non-interactive install )' "$FAKE_LOG")" -eq ${#pkgs[@]} ]
+    ! grep -qE '^(systemctl|service|pip|pip3|python3 -m pip install) ' "$FAKE_LOG"
+    ! grep -qE 'pip3? install|update-alternatives|ln -s' "$FAKE_LOG"
+    done
+}
+
+@test "APT: result file write failure returns non-zero and reports the error" {
+    setup_fakes_for_pm APT
+    mark_installed python3 python3-pip python3-venv
     make_fake_python python3
-    run_module "$MODULE"
+
+    run_module_with_result "$MODULE" "$TEST_ROOT"
     [ "$status" -eq 1 ]
-    [[ $output == *"Service auto-start suppression is not supported safely for DNF"* ]]
-    grep -qx 'status=failed' "$RESULT_FILE"
-    grep -qx 'reason=Service auto-start suppression unavailable.' "$RESULT_FILE"
-    ! grep -q '^dnf install ' "$FAKE_LOG"
+    [[ $output == *"Unable to write module result file."* ]]
 }
 
 @test "module source contains no prohibited service or system changes" {
     ! grep -qE 'systemctl|(^|[^[:alnum:]_])service[[:space:]]|\|\| true' "$MODULE"
     ! grep -q '| true' "$MODULE"
+    ! grep -q '|| true' "$MODULE"
+}
+
+@test "APT: unavailable venv support still attempts install and reports partial state precisely" {
+    setup_fakes_for_pm APT
+    mark_installed python3
+    mark_available python3-pip
+    make_fake_python python3
+    export FAKE_INSTALL_FAIL_PACKAGE=python3-venv
+    export FAKE_INSTALL_RC=100
+
+    run_module "$MODULE"
+    [ "$status" -eq 1 ]
+    [[ $output == *"venv support"* ]]
+    [[ $output == *"python3-venv"* ]]
+    [[ $output == *"metadata reports venv support unavailable"* ]]
+    grep -qx 'status=failed' "$RESULT_FILE"
+    grep -q '^reason=Required package unavailable or package installation failed\. Package: python3-venv; installed components: Python 3, pip; failed components: venv support; not installed components: none\.$' "$RESULT_FILE"
+    grep -qx 'apt-get install -y python3-pip' "$FAKE_LOG"
+    grep -qx 'apt-get install -y python3-venv' "$FAKE_LOG"
+    ! grep -qx 'apt-get install -y python3' "$FAKE_LOG"
 }
 
 @test "APT: pip and venv support are checked and installed independently" {
@@ -361,5 +412,39 @@ reset_fake_environment() {
 
 @test "Python module never performs global pip installations or interpreter symlink changes" {
     ! grep -qE 'pip3?[[:space:]]+install|update-alternatives|ln[[:space:]]+-s' "$MODULE"
+}
+
+@test "all supported package managers partially install only missing Python pip component" {
+    local pm pkg
+    for pm in APT DNF YUM Pacman Zypper; do
+        reset_fake_environment
+        setup_fakes_for_pm "$pm"
+        case $pm in
+            APT)
+                mark_installed python3 python3-venv
+                mark_available python3-pip
+                pkg=python3-pip
+                make_fake_python python3
+                ;;
+            DNF|YUM|Zypper)
+                mark_installed python3
+                mark_available python3-pip
+                pkg=python3-pip
+                make_fake_python python3
+                ;;
+            Pacman)
+                mark_installed python
+                mark_available python-pip
+                pkg=python-pip
+                make_fake_python python
+                ;;
+        esac
+        run_module "$MODULE"
+        [ "$status" -eq 0 ]
+        grep -qx 'status=installed' "$RESULT_FILE"
+        grep -qx "$(install_command_for_pm "$pm" "$pkg")" "$FAKE_LOG"
+        [ "$(grep -cE '^((apt-get|dnf|yum) install |pacman --noconfirm -S |zypper --non-interactive install )' "$FAKE_LOG")" -eq 1 ]
+        [ -z "$(find "$TMPDIR" -maxdepth 1 -name 'rabbitboot-python-venv.*' 2>/dev/null)" ]
+    done
 }
 

@@ -264,9 +264,10 @@ cleanup, and `SIGINT`/`SIGTERM` handling.
 - Real configuration modules are not implemented yet; `C_S_example` is a non-destructive
   placeholder. Software installation modules are installation-only and do not configure
   services, configuration files, firewalls, clusters, or repositories.
-- Service auto-start prevention during package installation uses a temporary `policy-rc.d`
-  only on APT-based distributions. On DNF, YUM, Pacman and Zypper, installation fails
-  safely with a clear limitation because no safe temporary suppression mechanism is used.
+- Installation modules run the distribution's normal package-manager transactions on
+  APT, DNF, YUM, Pacman and Zypper. Services may be enabled or started by package
+  maintainer scripts, just as with a regular non-interactive package install; RabbitBoot
+  does not suppress, mask, or directly manage services.
 - `SIGINT`/`SIGTERM` are handled between operations; a signal received while a module is
   running is handled after the module process returns (the module itself is not killed
   automatically by RabbitBoot).

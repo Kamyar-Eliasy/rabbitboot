@@ -18,6 +18,7 @@ PM_CMD=""
 QUERY_CMD=""
 
 firewall_info() { printf 'M_S_firewall: %s\n' "$*"; }
+firewall_warn() { printf 'M_S_firewall: WARNING: %s\n' "$*" >&2; }
 firewall_error() { printf 'M_S_firewall: ERROR: %s\n' "$*" >&2; }
 
 report_result() {
@@ -117,33 +118,18 @@ resolve_package_spec() {
     }
 }
 
-verify_firewall() {
+verify_package() {
     local expected=""
     case $PM in
         APT|Pacman) expected="ufw" ;;
         DNF|YUM|Zypper) expected="firewall-cmd" ;;
     esac
-    if [[ -z $expected ]] || ! command -v "$expected" >/dev/null 2>&1; then
+    if [[ -z $expected ]] || ! require_command "$expected"; then
         firewall_error "Required firewall executable not found: ${expected:-unknown}"
         return 1
     fi
+    return 0
 }
-report_install_blocked() {
-    case ${PACKAGE_MANAGER_SERVICE_SUPPRESSION:-} in
-        existing-policy-rc.d)
-            firewall_error "Service auto-start suppression unavailable: an existing policy-rc.d was not modified; installation aborted."
-            ;;
-        unsupported)
-            firewall_error "Service auto-start suppression is not supported safely for ${PM}; installation aborted."
-            ;;
-        *)
-            firewall_error "Unable to establish temporary service auto-start suppression; installation aborted."
-            ;;
-    esac
-    report_result failed "" "Service auto-start suppression unavailable."
-    return 1
-}
-
 main() {
     if ! require_root; then
         report_result failed "" "Root privileges are required."
@@ -175,7 +161,7 @@ main() {
         return 1
     fi
     if [[ $PACKAGE_MANAGER_PACKAGE_STATE == installed ]]; then
-        if ! verify_firewall; then
+        if ! verify_package; then
             report_result failed "" "Installed package verification failed."
             return 1
         fi
@@ -188,26 +174,27 @@ main() {
 
     local avail_rc=0
     package_manager_package_available "$PM" "$PACKAGE" || avail_rc=$?
-    if (( avail_rc == 1 )); then
-        firewall_error "Required package unavailable for ${PACKAGE} (${PM}): ${PACKAGE}."
-        report_result failed "" "Required package unavailable."
-        return 1
-    elif (( avail_rc != 0 )); then
-        firewall_error "Unable to verify package availability for ${PACKAGE}."
-        report_result failed "" "Package availability could not be verified."
-        return 1
-    fi
+    case $avail_rc in
+        0) ;;
+        1)
+            firewall_warn "Package metadata reports ${PACKAGE} unavailable (${PM}); metadata may be stale, so attempting installation because the package manager may resolve it during the installation transaction."
+            ;;
+        *)
+            firewall_warn "Unable to verify package availability for ${PACKAGE} (${PM}); attempting installation and verifying the result."
+            ;;
+    esac
 
     firewall_info "${PACKAGE} is not installed. Installing with ${PM}..."
     local rc=0
     package_manager_install "$PM" "$PACKAGE" || rc=$?
-    if (( rc == 3 )); then
-        report_install_blocked
-        return 1
-    fi
     if (( rc != 0 )); then
-        firewall_error "Package installation failed for ${PACKAGE} (${PM} exit code ${rc})."
-        report_result failed "" "Package installation failed."
+        if (( avail_rc == 1 )); then
+            firewall_error "Package installation failed for ${PACKAGE} (${PM} exit code ${rc}); package metadata reported it unavailable."
+            report_result failed "" "Required package unavailable or package installation failed."
+        else
+            firewall_error "Package installation failed for ${PACKAGE} (${PM} exit code ${rc})."
+            report_result failed "" "Package installation failed."
+        fi
         return 1
     fi
 
@@ -222,7 +209,7 @@ main() {
         report_result failed "" "Package installation could not be verified."
         return 1
     fi
-    if ! verify_firewall; then
+    if ! verify_package; then
         report_result failed "" "Installed executable could not be verified."
         return 1
     fi

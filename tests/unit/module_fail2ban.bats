@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# Unit tests: M_S_fail2ban installation module.
+# Unit tests: M_S_fail2ban Fail2ban installation module.
 
 load ../test_helper
 load ../module_test_helpers
@@ -12,6 +12,32 @@ setup() {
 
 teardown() {
     teardown_module_test_env
+}
+
+reset_fake_environment() {
+    rm -f "$FAKE_BIN"/* "$FAKE_STATE_DIR/installed"/* "$FAKE_STATE_DIR/available"/*
+    rm -f "$RESULT_FILE"
+    : > "$FAKE_LOG"
+}
+
+install_command_for_pm() {
+    local pm=$1 pkg=$2
+    case $pm in
+        APT) printf 'apt-get install -y %s' "$pkg" ;;
+        DNF) printf 'dnf install -y %s' "$pkg" ;;
+        YUM) printf 'yum install -y %s' "$pkg" ;;
+        Pacman) printf 'pacman --noconfirm -S %s' "$pkg" ;;
+        Zypper) printf 'zypper --non-interactive install %s' "$pkg" ;;
+    esac
+}
+
+query_command_for_pm() {
+    local pm=$1 pkg=$2
+    case $pm in
+        APT) printf 'dpkg-query -W -f=${Status} %s' "$pkg" ;;
+        DNF|YUM|Zypper) printf 'rpm -q %s' "$pkg" ;;
+        Pacman) printf 'pacman -Q %s' "$pkg" ;;
+    esac
 }
 
 @test "M_S_fail2ban has valid metadata and install-only description" {
@@ -33,18 +59,14 @@ teardown() {
     [[ $output == *"Root privileges are required"* ]]
 }
 
-@test "APT: already installed package is reported and not reinstalled" {
+@test "APT: already installed package is reported, executable verified, and nothing reinstalled" {
     setup_fakes_for_pm APT
-    local pkg
-    pkg=$(printf "%s" fail2ban)
-    mark_installed "$pkg"
-    local exe
-    exe=$(printf "%s" fail2ban-client)
-    make_fake_executable "$exe"
+    mark_installed fail2ban
+    make_fake_executable fail2ban-client
 
     run_module "$MODULE"
     [ "$status" -eq 0 ]
-    [[ $output == *"$pkg is already installed. No installation performed."* ]]
+    [[ $output == *"fail2ban is already installed. No installation performed."* ]]
     grep -qx 'status=already_installed' "$RESULT_FILE"
     grep -qx 'action=No installation required.' "$RESULT_FILE"
     ! grep -q '^reason=' "$RESULT_FILE"
@@ -55,163 +77,177 @@ teardown() {
 
 @test "APT: already installed package with missing executable fails verification" {
     setup_fakes_for_pm APT
-    local pkg exe
-    pkg=$(printf "%s" fail2ban)
-    exe=$(printf "%s" fail2ban-client)
-    mark_installed "$pkg"
+    mark_installed fail2ban
 
     run_module "$MODULE"
     [ "$status" -eq 1 ]
-    [[ $output == *"Required"*"not found"*"$exe"* ]]
+    [[ $output == *"Required executable not found: fail2ban-client"* ]]
     grep -qx 'status=failed' "$RESULT_FILE"
     grep -qx 'reason=Installed package verification failed.' "$RESULT_FILE"
     ! grep -q '^apt-get ' "$FAKE_LOG"
 }
 
-@test "APT: installs missing package, verifies executable, and removes temporary suppression policy" {
+@test "APT: installs missing fail2ban, verifies fail2ban-client, and reports installed" {
     setup_fakes_for_pm APT
-    local pkg exe
-    pkg=$(printf "%s" fail2ban)
-    exe=$(printf "%s" fail2ban-client)
-    mark_available "$pkg"
-    make_fake_executable "$exe"
+    mark_available fail2ban
+    make_fake_executable fail2ban-client
 
     run_module "$MODULE"
     [ "$status" -eq 0 ]
-    [[ $output == *"Detected package manager: APT (package: $pkg)."* ]]
-    [[ $output == *"$pkg was installed successfully and verified."* ]]
+    [[ $output == *"Detected package manager: APT (package: fail2ban)."* ]]
+    [[ $output == *"fail2ban is not installed. Installing with APT..."* ]]
+    [[ $output == *"fail2ban was installed successfully and verified."* ]]
     grep -qx 'status=installed' "$RESULT_FILE"
     grep -qx 'action=Package installation completed.' "$RESULT_FILE"
-    grep -qx "apt-cache show $pkg" "$FAKE_LOG"
-    grep -qx "apt-get install -y $pkg" "$FAKE_LOG"
+    ! grep -q '^reason=' "$RESULT_FILE"
+    grep -qx 'apt-cache show fail2ban' "$FAKE_LOG"
+    grep -qx 'apt-get install -y fail2ban' "$FAKE_LOG"
     [ "$(grep -c '^dpkg-query ' "$FAKE_LOG")" -eq 2 ]
-    grep -q 'exit 101' "$FAKE_STATE_DIR/policy-seen"
-    grep -q '^mode=755$' "$FAKE_STATE_DIR/policy-seen"
-    [ ! -e "$POLICY_FILE" ]
     ! grep -qE '^(systemctl|service|ufw|firewall-cmd|nginx|fail2ban-client) ' "$FAKE_LOG"
 }
 
-@test "APT: installation failure is reported and suppression policy is removed" {
+@test "all supported package managers query the M_S_fail2ban package mapping and accept installed state" {
+    local pm pkg exe query_line
+    for pm in APT DNF YUM Pacman Zypper; do
+        reset_fake_environment
+        setup_fakes_for_pm "$pm"
+        pkg=fail2ban; exe=fail2ban-client
+        mark_installed "$pkg"
+        query_line=$(query_command_for_pm "$pm" "$pkg")
+        make_fake_executable "$exe"
+        run_module "$MODULE"
+        [ "$status" -eq 0 ]
+        grep -qx 'status=already_installed' "$RESULT_FILE"
+        grep -qx "$query_line" "$FAKE_LOG"
+        ! grep -qE '^(apt-get install |dnf install |yum install |pacman --noconfirm -S |zypper --non-interactive install )' "$FAKE_LOG"
+    done
+}
+
+@test "all supported package managers perform real installation for missing M_S_fail2ban package" {
+    local pm pkg exe install_line query_line
+    for pm in APT DNF YUM Pacman Zypper; do
+        reset_fake_environment
+        setup_fakes_for_pm "$pm"
+        pkg=fail2ban; exe=fail2ban-client
+        mark_available "$pkg"
+        make_fake_executable "$exe"
+        run_module "$MODULE"
+        [ "$status" -eq 0 ]
+        grep -qx 'status=installed' "$RESULT_FILE"
+        grep -qx 'action=Package installation completed.' "$RESULT_FILE"
+        ! grep -q '^reason=' "$RESULT_FILE"
+        install_line=$(install_command_for_pm "$pm" "$pkg")
+        query_line=$(query_command_for_pm "$pm" "$pkg")
+        grep -qx "$query_line" "$FAKE_LOG"
+        grep -qx "$install_line" "$FAKE_LOG"
+        [ -f "$FAKE_STATE_DIR/installed/$pkg" ]
+        [ "$(grep -cE '^(apt-get install |dnf install |yum install |pacman --noconfirm -S |zypper --non-interactive install )' "$FAKE_LOG")" -eq 1 ]
+    ! grep -qE '^(systemctl|service|ufw|firewall-cmd|nginx|fail2ban-client) ' "$FAKE_LOG"
+    done
+}
+
+@test "APT: unavailable metadata still attempts installation and reports precise failure" {
     setup_fakes_for_pm APT
-    local pkg exe
-    pkg=$(printf "%s" fail2ban)
-    exe=$(printf "%s" fail2ban-client)
-    mark_available "$pkg"
-    make_fake_executable "$exe"
+    make_fake_executable fail2ban-client
     export FAKE_INSTALL_RC=100
+    export FAKE_INSTALL_STDERR="simulated unavailable package error"
 
     run_module "$MODULE"
     [ "$status" -eq 1 ]
-    [[ $output == *"Package installation failed for $pkg (APT exit code 100)."* ]]
+    [[ $output == *"metadata reports fail2ban unavailable"* ]]
+    [[ $output == *"simulated unavailable package error"* ]]
+    [[ $output == *"Package installation failed for fail2ban (APT exit code 100)"* ]]
+    grep -qx 'status=failed' "$RESULT_FILE"
+    grep -qx 'reason=Required package unavailable or package installation failed.' "$RESULT_FILE"
+    grep -qx 'apt-cache show fail2ban' "$FAKE_LOG"
+    grep -qx 'apt-get install -y fail2ban' "$FAKE_LOG"
+}
+
+@test "APT: availability query failure warns, still attempts install, and succeeds when resolved" {
+    setup_fakes_for_pm APT
+    make_fake_executable fail2ban-client
+    export FAKE_AVAIL_RC=2
+
+    run_module "$MODULE"
+    [ "$status" -eq 0 ]
+    [[ $output == *"Unable to verify package availability for fail2ban (APT)"* ]]
+    [[ $output == *"fail2ban was installed successfully and verified."* ]]
+    grep -qx 'status=installed' "$RESULT_FILE"
+    grep -qx 'apt-get install -y fail2ban' "$FAKE_LOG"
+}
+
+@test "APT: package installation failure is reported with package manager output and exit code" {
+    setup_fakes_for_pm APT
+    mark_available fail2ban
+    make_fake_executable fail2ban-client
+    export FAKE_INSTALL_RC=100
+    export FAKE_INSTALL_STDERR="simulated repository lock error"
+
+    run_module "$MODULE"
+    [ "$status" -eq 1 ]
+    [[ $output == *"simulated repository lock error"* ]]
+    [[ $output == *"Package installation failed for fail2ban (APT exit code 100)."* ]]
     grep -qx 'status=failed' "$RESULT_FILE"
     grep -qx 'reason=Package installation failed.' "$RESULT_FILE"
-    [ ! -e "$POLICY_FILE" ]
     [ "$(grep -c '^dpkg-query ' "$FAKE_LOG")" -eq 1 ]
+    grep -qx 'apt-get install -y fail2ban' "$FAKE_LOG"
 }
 
 @test "APT: installer success without installed package fails verification" {
     setup_fakes_for_pm APT
-    local pkg exe
-    pkg=$(printf "%s" fail2ban)
-    exe=$(printf "%s" fail2ban-client)
-    mark_available "$pkg"
-    make_fake_executable "$exe"
+    mark_available fail2ban
+    make_fake_executable fail2ban-client
     export FAKE_INSTALL_NO_STATE=1
 
     run_module "$MODULE"
     [ "$status" -eq 1 ]
-    [[ $output == *"Installation verification failed: $pkg is not installed."* ]]
+    [[ $output == *"Installation verification failed: fail2ban is not installed."* ]]
     grep -qx 'status=failed' "$RESULT_FILE"
     grep -qx 'reason=Package installation could not be verified.' "$RESULT_FILE"
-    [ ! -e "$POLICY_FILE" ]
+    grep -qx 'apt-get install -y fail2ban' "$FAKE_LOG"
+    [ "$(grep -c '^dpkg-query ' "$FAKE_LOG")" -eq 2 ]
 }
 
 @test "APT: missing executable after install fails verification" {
     setup_fakes_for_pm APT
-    local pkg
-    pkg=$(printf "%s" fail2ban)
-    mark_available "$pkg"
+    mark_available fail2ban
 
     run_module "$MODULE"
     [ "$status" -eq 1 ]
+    [[ $output == *"Required executable not found: fail2ban-client"* ]]
     grep -qx 'status=failed' "$RESULT_FILE"
     grep -qx 'reason=Installed executable could not be verified.' "$RESULT_FILE"
     ! grep -q 'installed successfully' "$RESULT_FILE" "$FAKE_LOG"
 }
 
-@test "APT: unavailable package reports exact package and does not install" {
-    setup_fakes_for_pm APT
-    local pkg exe
-    pkg=$(printf "%s" fail2ban)
-    exe=$(printf "%s" fail2ban-client)
-    make_fake_executable "$exe"
+
+@test "undetected package manager stops safely" {
+    set_os_release alpine "" "Alpine Linux"
+    make_fake_executable fail2ban-client
 
     run_module "$MODULE"
     [ "$status" -eq 1 ]
-    [[ $output == *"Required package unavailable"*"$pkg"*"APT"* ]]
+    [[ $output == *"Unable to detect a supported package manager (detected: 'Unknown')."* ]]
     grep -qx 'status=failed' "$RESULT_FILE"
-    grep -qx 'reason=Required package unavailable.' "$RESULT_FILE"
-    grep -qx "apt-cache show $pkg" "$FAKE_LOG"
-    ! grep -q '^apt-get ' "$FAKE_LOG"
+    grep -qx 'reason=Unsupported or undetected package manager.' "$RESULT_FILE"
+    [ ! -s "$FAKE_LOG" ]
 }
 
-@test "APT: availability check failure fails safely" {
-    setup_fakes_for_pm APT
-    local exe
-    exe=$(printf "%s" fail2ban-client)
-    make_fake_executable "$exe"
-    export FAKE_AVAIL_RC=2
+@test "unsupported package manager value is rejected without installing" {
+    write_stub_core apk
+    mark_installed fail2ban
+    make_fake_executable fail2ban-client
 
-    run_module "$MODULE"
+    run_module_with_root "$TEST_ROOT/stubroot" "$MODULE"
     [ "$status" -eq 1 ]
-    [[ $output == *"Unable to verify package availability"* ]]
+    [[ $output == *"Unsupported package manager: 'apk'."* ]]
     grep -qx 'status=failed' "$RESULT_FILE"
-    grep -qx 'reason=Package availability could not be verified.' "$RESULT_FILE"
-    ! grep -q '^apt-get ' "$FAKE_LOG"
+    [ ! -s "$FAKE_LOG" ]
 }
 
-@test "APT: package state query failure fails safely without installing" {
+@test "APT: missing required package query command fails clearly" {
     setup_fakes_for_pm APT
-    local exe
-    exe=$(printf "%s" fail2ban-client)
-    make_fake_executable "$exe"
-    export FAKE_QUERY_RC=2
-
-    run_module "$MODULE"
-    [ "$status" -eq 1 ]
-    [[ $output == *"Unable to verify package state"* ]]
-    grep -qx 'status=failed' "$RESULT_FILE"
-    grep -qx 'reason=Package state could not be verified.' "$RESULT_FILE"
-    ! grep -q '^apt-get ' "$FAKE_LOG"
-}
-
-@test "APT: existing policy-rc.d is preserved and blocks installation" {
-    setup_fakes_for_pm APT
-    local pkg exe
-    pkg=$(printf "%s" fail2ban)
-    exe=$(printf "%s" fail2ban-client)
-    mark_available "$pkg"
-    make_fake_executable "$exe"
-    printf '#!/bin/sh\nexit 0\n' > "$POLICY_FILE"
-    chmod 700 "$POLICY_FILE"
-    local before
-    before=$(cat "$POLICY_FILE")
-
-    run_module "$MODULE"
-    [ "$status" -eq 1 ]
-    [[ $output == *"existing policy-rc.d was not modified"* ]]
-    grep -qx 'status=failed' "$RESULT_FILE"
-    grep -qx 'reason=Service auto-start suppression unavailable.' "$RESULT_FILE"
-    [ -f "$POLICY_FILE" ]
-    [ "$(cat "$POLICY_FILE")" = "$before" ]
-    ! grep -q '^apt-get ' "$FAKE_LOG"
-}
-
-@test "APT: missing query command fails clearly" {
-    setup_fakes_for_pm APT
-    local exe
-    exe=$(printf "%s" fail2ban-client)
-    make_fake_executable "$exe"
+    make_fake_executable fail2ban-client
     rm -f "$FAKE_BIN/dpkg-query"
 
     run_module "$MODULE"
@@ -221,57 +257,45 @@ teardown() {
     ! grep -q '^apt-get ' "$FAKE_LOG"
 }
 
-@test "undetected package manager stops safely" {
-    set_os_release alpine "" "Alpine Linux"
-    local exe
-    exe=$(printf "%s" fail2ban-client)
-    make_fake_executable "$exe"
-    run_module "$MODULE"
-    [ "$status" -eq 1 ]
-    [[ $output == *"Unable to detect a supported package manager"* ]]
-    grep -qx 'status=failed' "$RESULT_FILE"
-    grep -qx 'reason=Unsupported or undetected package manager.' "$RESULT_FILE"
-    [ ! -s "$FAKE_LOG" ]
-}
+@test "APT: missing package manager installation command fails clearly" {
+    setup_fakes_for_pm APT
+    write_stub_core APT
+    mark_available fail2ban
+    make_fake_executable fail2ban-client
+    rm -f "$FAKE_BIN/apt-get"
 
-@test "unsupported package manager value is rejected" {
-    write_stub_core apk
     run_module_with_root "$TEST_ROOT/stubroot" "$MODULE"
     [ "$status" -eq 1 ]
-    [[ $output == *"Unsupported package manager: 'apk'."* ]]
+    [[ $output == *"Required command not found: apt-get"* ]]
     grep -qx 'status=failed' "$RESULT_FILE"
+    grep -qx 'reason=Required package manager command is unavailable.' "$RESULT_FILE"
+    ! grep -q '^apt-get ' "$FAKE_LOG"
 }
 
-@test "module source contains no service management or prohibited actions" {
+@test "APT: package state query failure fails safely without installing" {
+    setup_fakes_for_pm APT
+    make_fake_executable fail2ban-client
+    export FAKE_QUERY_RC=2
+
+    run_module "$MODULE"
+    [ "$status" -eq 1 ]
+    [[ $output == *"Unable to verify package state for fail2ban."* ]]
+    grep -qx 'status=failed' "$RESULT_FILE"
+    grep -qx 'reason=Package state could not be verified.' "$RESULT_FILE"
+    ! grep -q '^apt-get ' "$FAKE_LOG"
+}
+
+@test "APT: result file write failure returns non-zero and reports the error" {
+    setup_fakes_for_pm APT
+    mark_installed fail2ban
+    make_fake_executable fail2ban-client
+
+    run_module_with_result "$MODULE" "$TEST_ROOT"
+    [ "$status" -eq 1 ]
+    [[ $output == *"Unable to write module result file."* ]]
+}
+
+@test "module source does not manage services or prohibited system state" {
     ! grep -qE 'systemctl|(^|[^[:alnum:]_])service[[:space:]]|ufw[[:space:]]+(enable|allow|deny|disable)|firewall-cmd|/etc/|useradd|usermod|groupadd|sysctl|iptables|nft[[:space:]]' "$MODULE"
     ! grep -q '|| true' "$MODULE"
 }
-
-@test "all supported package managers query the fail2ban package and accept already-installed state" {
-    local pm
-    for pm in APT DNF YUM Pacman Zypper; do
-        rm -f "$FAKE_BIN"/* "$FAKE_STATE_DIR/installed"/* "$FAKE_STATE_DIR/available"/*
-        : > "$FAKE_LOG"
-        rm -f "$RESULT_FILE"
-        setup_fakes_for_pm "$pm"
-        mark_installed fail2ban
-        make_fake_executable fail2ban-client
-        run_module "$MODULE"
-        [ "$status" -eq 0 ]
-        grep -qx 'status=already_installed' "$RESULT_FILE"
-        ! grep -qE '^(apt-get|dnf|yum|pacman|zypper) (install|--noconfirm|--non-interactive)' "$FAKE_LOG"
-    done
-}
-
-@test "non-APT: missing fail2ban fails safely because suppression is unavailable" {
-    setup_fakes_for_pm DNF
-    mark_available fail2ban
-    make_fake_executable fail2ban-client
-    run_module "$MODULE"
-    [ "$status" -eq 1 ]
-    [[ $output == *"Service auto-start suppression is not supported safely for DNF"* ]]
-    grep -qx 'status=failed' "$RESULT_FILE"
-    grep -qx 'reason=Service auto-start suppression unavailable.' "$RESULT_FILE"
-    ! grep -q '^dnf install ' "$FAKE_LOG"
-}
-

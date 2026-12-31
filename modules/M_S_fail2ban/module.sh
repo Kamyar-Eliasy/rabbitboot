@@ -18,6 +18,7 @@ PM_CMD=""
 QUERY_CMD=""
 
 fail2ban_info() { printf 'M_S_fail2ban: %s\n' "$*"; }
+fail2ban_warn() { printf 'M_S_fail2ban: WARNING: %s\n' "$*" >&2; }
 fail2ban_error() { printf 'M_S_fail2ban: ERROR: %s\n' "$*" >&2; }
 
 report_result() {
@@ -110,28 +111,13 @@ resolve_package_spec() {
     }
 }
 
-verify_fail2ban() {
-    if ! command -v fail2ban-client >/dev/null 2>&1; then
+verify_package() {
+    if ! require_command fail2ban-client; then
         fail2ban_error "Required executable not found: fail2ban-client"
         return 1
     fi
+    return 0
 }
-report_install_blocked() {
-    case ${PACKAGE_MANAGER_SERVICE_SUPPRESSION:-} in
-        existing-policy-rc.d)
-            fail2ban_error "Service auto-start suppression unavailable: an existing policy-rc.d was not modified; installation aborted."
-            ;;
-        unsupported)
-            fail2ban_error "Service auto-start suppression is not supported safely for ${PM}; installation aborted."
-            ;;
-        *)
-            fail2ban_error "Unable to establish temporary service auto-start suppression; installation aborted."
-            ;;
-    esac
-    report_result failed "" "Service auto-start suppression unavailable."
-    return 1
-}
-
 main() {
     if ! require_root; then
         report_result failed "" "Root privileges are required."
@@ -163,7 +149,7 @@ main() {
         return 1
     fi
     if [[ $PACKAGE_MANAGER_PACKAGE_STATE == installed ]]; then
-        if ! verify_fail2ban; then
+        if ! verify_package; then
             report_result failed "" "Installed package verification failed."
             return 1
         fi
@@ -176,26 +162,27 @@ main() {
 
     local avail_rc=0
     package_manager_package_available "$PM" "$PACKAGE" || avail_rc=$?
-    if (( avail_rc == 1 )); then
-        fail2ban_error "Required package unavailable for ${PACKAGE} (${PM}): ${PACKAGE}."
-        report_result failed "" "Required package unavailable."
-        return 1
-    elif (( avail_rc != 0 )); then
-        fail2ban_error "Unable to verify package availability for ${PACKAGE}."
-        report_result failed "" "Package availability could not be verified."
-        return 1
-    fi
+    case $avail_rc in
+        0) ;;
+        1)
+            fail2ban_warn "Package metadata reports ${PACKAGE} unavailable (${PM}); metadata may be stale, so attempting installation because the package manager may resolve it during the installation transaction."
+            ;;
+        *)
+            fail2ban_warn "Unable to verify package availability for ${PACKAGE} (${PM}); attempting installation and verifying the result."
+            ;;
+    esac
 
     fail2ban_info "${PACKAGE} is not installed. Installing with ${PM}..."
     local rc=0
     package_manager_install "$PM" "$PACKAGE" || rc=$?
-    if (( rc == 3 )); then
-        report_install_blocked
-        return 1
-    fi
     if (( rc != 0 )); then
-        fail2ban_error "Package installation failed for ${PACKAGE} (${PM} exit code ${rc})."
-        report_result failed "" "Package installation failed."
+        if (( avail_rc == 1 )); then
+            fail2ban_error "Package installation failed for ${PACKAGE} (${PM} exit code ${rc}); package metadata reported it unavailable."
+            report_result failed "" "Required package unavailable or package installation failed."
+        else
+            fail2ban_error "Package installation failed for ${PACKAGE} (${PM} exit code ${rc})."
+            report_result failed "" "Package installation failed."
+        fi
         return 1
     fi
 
@@ -210,7 +197,7 @@ main() {
         report_result failed "" "Package installation could not be verified."
         return 1
     fi
-    if ! verify_fail2ban; then
+    if ! verify_package; then
         report_result failed "" "Installed executable could not be verified."
         return 1
     fi
