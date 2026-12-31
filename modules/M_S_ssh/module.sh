@@ -83,7 +83,8 @@ load_core_detection() {
     local fn
     for fn in system_info_collect package_manager_supported \
         package_manager_query_command package_manager_install_command \
-        package_manager_query_state package_manager_install; do
+        package_manager_package_available package_manager_query_state \
+        package_manager_install; do
         if ! declare -F "$fn" >/dev/null 2>&1; then
             ssh_error "Core libraries do not provide ${fn}()."
             return 1
@@ -94,8 +95,12 @@ load_core_detection() {
 
 detect_package_manager() {
     # Reuse the existing Core detection interface (fresh process per module run).
-    system_info_collect || true
+    if ! system_info_collect; then
+        ssh_error "System information collection failed."
+        return 1
+    fi
     SSH_PACKAGE_MANAGER=${SYS_PACKAGE_MANAGER:-Unknown}
+    return 0
 }
 
 resolve_package_spec() {
@@ -151,66 +156,121 @@ query_package_state() {
     [[ -n $SSH_PACKAGE_STATE ]]
 }
 
+verify_sshd_executable() {
+    if ! require_command sshd; then
+        ssh_error "Required SSH server executable not found: sshd"
+        return 1
+    fi
+    return 0
+}
+
+report_install_blocked() {
+    case ${PACKAGE_MANAGER_SERVICE_SUPPRESSION:-} in
+        existing-policy-rc.d)
+            ssh_error "Service auto-start suppression unavailable: an existing policy-rc.d was not modified; installation aborted."
+            ;;
+        unsupported)
+            ssh_error "Service auto-start suppression is not supported safely for ${SSH_PACKAGE_MANAGER}; installation aborted."
+            ;;
+        *)
+            ssh_error "Unable to establish temporary service auto-start suppression; installation aborted."
+            ;;
+    esac
+    report_result failed "" "Service auto-start suppression unavailable."
+    return 1
+}
+
 main() {
     if ! require_root; then
-        report_result failed "" "Root privileges are required." || true
+        report_result failed "" "Root privileges are required."
         return 1
     fi
     if ! load_core_detection; then
-        report_result failed "" "Core libraries could not be loaded." || true
+        report_result failed "" "Core libraries could not be loaded."
         return 1
     fi
-    detect_package_manager
+    if ! detect_package_manager; then
+        report_result failed "" "System information collection failed."
+        return 1
+    fi
     if ! resolve_package_spec; then
-        report_result failed "" "Unsupported or undetected package manager." || true
+        report_result failed "" "Unsupported or undetected package manager."
         return 1
     fi
 
     ssh_info "Detected package manager: ${SSH_PACKAGE_MANAGER} (package: ${SSH_PACKAGE})."
 
     if ! require_command "$SSH_QUERY_CMD"; then
-        report_result failed "" "Required package query command is unavailable." || true
+        report_result failed "" "Required package query command is unavailable."
         return 1
     fi
     if ! query_package_state; then
         ssh_error "Unable to verify package state for ${SSH_PACKAGE}."
-        report_result failed "" "Package state could not be verified." || true
+        report_result failed "" "Package state could not be verified."
         return 1
     fi
 
     if [[ $SSH_PACKAGE_STATE == "installed" ]]; then
+        if ! verify_sshd_executable; then
+            report_result failed "" "Installed package verification failed."
+            return 1
+        fi
         ssh_info "${SSH_PACKAGE} is already installed. No installation performed."
-        report_result already_installed "No installation required." || true
+        if ! report_result already_installed "No installation required."; then
+            return 1
+        fi
         return 0
     fi
 
+    local avail_rc=0
+    package_manager_package_available "$SSH_PACKAGE_MANAGER" "$SSH_PACKAGE" || avail_rc=$?
+    if (( avail_rc == 1 )); then
+        ssh_error "Required package unavailable for ${SSH_PACKAGE} (${SSH_PACKAGE_MANAGER}): ${SSH_PACKAGE}."
+        report_result failed "" "Required package unavailable."
+        return 1
+    elif (( avail_rc != 0 )); then
+        ssh_error "Unable to verify package availability for ${SSH_PACKAGE}."
+        report_result failed "" "Package availability could not be verified."
+        return 1
+    fi
+
     if ! require_command "$SSH_PM_CMD"; then
-        report_result failed "" "Required package installation command is unavailable." || true
+        report_result failed "" "Required package installation command is unavailable."
         return 1
     fi
     ssh_info "${SSH_PACKAGE} is not installed. Installing with ${SSH_PACKAGE_MANAGER}..."
     local rc=0
     package_manager_install "$SSH_PACKAGE_MANAGER" "$SSH_PACKAGE" || rc=$?
+    if (( rc == 3 )); then
+        report_install_blocked
+        return 1
+    fi
     if (( rc != 0 )); then
         ssh_error "Package installation failed (${SSH_PACKAGE_MANAGER} exit code ${rc})."
-        report_result failed "" "Package installation failed." || true
+        report_result failed "" "Package installation failed."
         return 1
     fi
 
-    ssh_info "Package installation command completed; verifying installed package..."
+    ssh_info "Package installation command completed; verifying installed package and executable..."
     if ! query_package_state; then
         ssh_error "Installation verification failed: unable to verify package state for ${SSH_PACKAGE}."
-        report_result failed "" "Package installation could not be verified." || true
+        report_result failed "" "Package installation could not be verified."
         return 1
     fi
     if [[ $SSH_PACKAGE_STATE != "installed" ]]; then
         ssh_error "Installation verification failed: ${SSH_PACKAGE} is not installed."
-        report_result failed "" "Package installation could not be verified." || true
+        report_result failed "" "Package installation could not be verified."
+        return 1
+    fi
+    if ! verify_sshd_executable; then
+        report_result failed "" "Installed executable could not be verified."
         return 1
     fi
 
     ssh_info "${SSH_PACKAGE} was installed successfully and verified."
-    report_result installed "Package installation completed." || true
+    if ! report_result installed "Package installation completed."; then
+        return 1
+    fi
     return 0
 }
 
